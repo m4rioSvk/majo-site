@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Majo Sevcik · Azure Integration Services</title>
+  <meta name="description" content="Mario (Majo) Sevcik, a Prague-based developer building Azure integrations with Service Bus, Functions, Logic Apps, Blob Storage, Managed Identity and Key Vault.">
+  <meta name="theme-color" content="#060b16">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  </script>
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav container" aria-label="Main">
+      <a class="brand" href="#top">majo<span>.dev</span></a>
+      <ul class="nav-links">
+        <li><a href="#about">About</a></li>
+        <li><a href="#projects">Projects</a></li>
+        <li><a href="#services">Services</a></li>
+        <li><a href="#learning">Learning</a></li>
+        <li><a href="#contact">Contact</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <canvas id="scene" aria-hidden="true"></canvas>
+      <div class="hero-fallback" aria-hidden="true"></div>
+      <div class="hero-content container">
+        <p class="eyebrow">Prague · Freelance (OSVČ) · Azure Integration Services</p>
+        <h1 id="hero-title">I connect systems on Azure<br><span class="accent">so the messages get where they need to go.</span></h1>
+        <p class="pitch">I'm Majo, a developer who builds integrations with Service Bus, Functions, Logic Apps, Blob Storage, Managed Identity and Key Vault every day. I keep things simple, secure by default and documented, so you can maintain them after I've left.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#projects">See projects</a>
+          <a class="btn btn-ghost" href="#contact">Get in touch</a>
+        </div>
+      </div>
+      <a class="scroll-hint" href="#about" aria-label="Scroll to About">↓</a>
+    </section>
+
+    <section id="about" class="section container" aria-labelledby="about-title">
+      <h2 id="about-title">About</h2>
+      <div class="about-grid">
+        <div>
+          <p>I'm a junior developer based in Prague and I recently started freelancing. Most of my working day is spent on Azure Integration Services: moving data between systems with queues and topics, writing Azure Functions that process it, orchestrating flows in Logic Apps, and storing files in Blob Storage.</p>
+          <p>I care about the unglamorous parts: retries and dead-letter handling, Managed Identity instead of connection strings, secrets in Key Vault, and a README that explains how it all fits together.</p>
+          <p>Right now I'm studying for <strong>Azure AI-200</strong> and building a small AI “code factory”, an experiment in using AI agents to scaffold and review integration code.</p>
+        </div>
+        <ul class="stack" aria-label="Daily stack">
+          <li>Azure Service Bus</li><li>Azure Functions</li><li>Logic Apps</li>
+          <li>Blob Storage</li><li>Managed Identity</li><li>Key Vault</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="projects" class="section container" aria-labelledby="projects-title">
+      <h2 id="projects-title">Projects</h2>
+      <p class="section-intro">Small, end-to-end builds in my own Azure subscription. <strong>These are placeholders</strong> and will be replaced with real write-ups.</p>
+      <div class="cards">
+        <article class="card">
+          <span class="badge">Placeholder</span>
+          <h3>Order pipeline with Service Bus + Functions</h3>
+          <dl>
+            <dt>Problem</dt><dd>Orders arrive in bursts and the downstream system can't keep up, so requests time out and orders get lost.</dd>
+            <dt>Solution</dt><dd>An HTTP Function puts orders on a Service Bus queue. A queue-triggered Function processes them with retries, and failed messages land in the dead-letter queue for review.</dd>
+          </dl>
+          <div class="diagram" role="img" aria-label="Diagram placeholder">Diagram placeholder<br><small>API → Function → Service Bus → Function → DB</small></div>
+          <a class="card-link" href="https://github.com/m4rioSvk" rel="noopener">GitHub repo (coming soon) →</a>
+        </article>
+        <article class="card">
+          <span class="badge">Placeholder</span>
+          <h3>Logic App integration flow</h3>
+          <dl>
+            <dt>Problem</dt><dd>A partner drops CSV files every night and someone imports them by hand.</dd>
+            <dt>Solution</dt><dd>A Logic App triggers on new blobs, validates and transforms the file, calls the target API and emails a summary when something fails.</dd>
+          </dl>
+          <div class="diagram" role="img" aria-label="Diagram placeholder">Diagram placeholder<br><small>Blob → Logic App → API → Notification</small></div>
+          <a class="card-link" href="https://github.com/m4rioSvk" rel="noopener">GitHub repo (coming soon) →</a>
+        </article>
+        <article class="card">
+          <span class="badge">Placeholder</span>
+          <h3>Secure config with Managed Identity + Key Vault</h3>
+          <dl>
+            <dt>Problem</dt><dd>Connection strings and API keys sit in app settings and get copied around.</dd>
+            <dt>Solution</dt><dd>Functions use a Managed Identity with least-privilege RBAC roles, and the remaining secrets are Key Vault references. There are no secrets in code or config.</dd>
+          </dl>
+          <div class="diagram" role="img" aria-label="Diagram placeholder">Diagram placeholder<br><small>Function (MI) → Key Vault / Service Bus / Storage</small></div>
+          <a class="card-link" href="https://github.com/m4rioSvk" rel="noopener">GitHub repo (coming soon) →</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="services" class="section container" aria-labelledby="services-title">
+      <h2 id="services-title">What I can do for you</h2>
+      <ul class="services">
+        <li><h3>Message-based integrations</h3><p>Service Bus queues and topics, with Functions that process messages, handle retries and dead-letter what can't be processed.</p></li>
+        <li><h3>Logic Apps workflows</h3><p>Automating file drops, API calls and approvals that people currently do by hand.</p></li>
+        <li><h3>Security clean-up</h3><p>Replacing connection strings with Managed Identity and moving secrets into Key Vault.</p></li>
+        <li><h3>Fixes and small features</h3><p>Picking up an existing integration, finding why it fails, and documenting it as I go.</p></li>
+      </ul>
+      <p class="note">I'm early in my freelance career, so I take on well-defined, small-to-medium pieces of work and I'm upfront about what I haven't done before.</p>
+    </section>
+
+    <section id="learning" class="section container" aria-labelledby="learning-title">
+      <h2 id="learning-title">Certifications &amp; learning</h2>
+      <ul class="timeline">
+        <li><span class="status in-progress">In progress</span><div><h3>Microsoft Azure AI-200</h3><p>Studying now. I'll add the badge here when I pass.</p></div></li>
+        <li><span class="status building">Building</span><div><h3>AI code factory</h3><p>A side project that uses AI agents to scaffold, test and review integration code.</p></div></li>
+        <li><span class="status ongoing">Ongoing</span><div><h3>Azure Integration Services</h3><p>Hands-on every day with Service Bus, Functions, Logic Apps, Blob Storage, Managed Identity and Key Vault.</p></div></li>
+      </ul>
+    </section>
+
+    <section id="contact" class="section container contact" aria-labelledby="contact-title">
+      <h2 id="contact-title">Contact</h2>
+      <p>Have an integration that needs building or fixing? Write me a few lines about it.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="mailto:your-email@example.com">your-email@example.com</a>
+        <a class="btn btn-ghost" href="https://github.com/m4rioSvk" rel="noopener">GitHub: m4rioSvk</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>© <span id="year">2026</span> Mario “Majo” Sevcik · Prague</p>
+  </footer>
+</body>
+</html>
