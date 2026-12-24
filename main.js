@@ -1,4 +1,5 @@
-// Hero scene: Azure integration services as glowing nodes with messages flowing between them.
+// Hero scene: an astronomical clock showing Prague time, with messages riding a glass rail around it.
+// Scrolling takes the clock apart into its layers. The model is built by models/source/clock.py.
 const yearEl = document.getElementById('year');
 if (yearEl) yearEl.textContent = new Date().getFullYear();
 
@@ -7,245 +8,375 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function fallback(reason) {
   document.documentElement.classList.add('no-webgl');
+  document.documentElement.classList.remove('clock-live');
   if (reason) console.info('[hero] Using static fallback:', reason);
 }
 
 function hasWebGL() {
-  try {
-    const c = document.createElement('canvas');
-    return !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl')));
-  } catch { return false; }
+  try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; }
 }
 
 if (!canvas || !hasWebGL()) {
   fallback('WebGL not available');
 } else {
-  import('three').then(init).catch((err) => fallback(err && err.message));
+  document.documentElement.classList.add('clock-live'); // gives the hero its scroll distance
+  load().catch((err) => fallback(err && err.message));
 }
 
-function init(THREE) {
-  let renderer;
-  try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
-  } catch (e) { fallback(e.message); return; }
+async function load() {
+  const [THREE, { GLTFLoader }, { MeshoptDecoder }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] =
+    await Promise.all([
+      import('three'),
+      import('three/addons/loaders/GLTFLoader.js'),
+      import('three/addons/libs/meshopt_decoder.module.js'),
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/UnrealBloomPass.js'),
+      import('three/addons/postprocessing/OutputPass.js'),
+    ]);
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('models/clock.glb');
+  init(THREE, gltf.scene, { EffectComposer, RenderPass, UnrealBloomPass, OutputPass });
+}
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-  renderer.setClearColor(0x060b16, 1);
+// --- Clock maths ---------------------------------------------------------------
+const TAU = Math.PI * 2;
+const NOON = Math.PI / 2; // the dial has 24 hours, with noon at the top
+const RAIL_R = 3.02;      // keep in step with RAIL_R in clock.py
+const pragueTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Prague', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+});
+
+function pragueHours(date) {
+  const p = Object.fromEntries(pragueTime.formatToParts(date).map(({ type, value }) => [type, Number(value)]));
+  return p.hour + p.minute / 60 + p.second / 3600;
+}
+
+// 0 = new moon, PI = full moon. Uses the mean lunar month, so it can be off by some hours.
+function moonPhase(date) {
+  const days = (date.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5;
+  return ((days / 29.530588853) % 1) * TAU;
+}
+
+// Angle that makes gear B mesh with gear A, given the direction from A's centre to B's.
+// 0.56 is where a tooth's centre sits within its pitch in clock.py.
+function mesh(angleA, teethA, teethB, direction) {
+  return direction + Math.PI - ((0.5 + 2 * 0.56) * TAU - (direction - angleA) * teethA) / teethB;
+}
+
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+const smooth = (x) => { const t = clamp01(x); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, OutputPass }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.95;
+  renderer.shadowMap.enabled = true;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x060b16, 0.035);
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
-  camera.position.set(0, 0, 16);
+  scene.background = new THREE.Color().setRGB(0.0078, 0.0125, 0.027); // comes out as --bg after tone mapping
+  const camera = new THREE.PerspectiveCamera(28, 1, 1, 80);
+  const CAM_Z = 22;
 
-  const root = new THREE.Group();
-  scene.add(root);
-
-  // --- Textures -----------------------------------------------------------
-  function glowTexture() {
-    const s = 128, c = document.createElement('canvas');
-    c.width = c.height = s;
-    const g = c.getContext('2d');
-    const grd = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-    grd.addColorStop(0, 'rgba(255,255,255,1)');
-    grd.addColorStop(0.2, 'rgba(160,215,255,0.85)');
-    grd.addColorStop(0.5, 'rgba(0,120,212,0.25)');
-    grd.addColorStop(1, 'rgba(0,120,212,0)');
-    g.fillStyle = grd; g.fillRect(0, 0, s, s);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  function labelTexture(text) {
-    const c = document.createElement('canvas');
-    const g = c.getContext('2d');
-    const font = '600 44px Inter, system-ui, Segoe UI, sans-serif';
-    g.font = font;
-    const w = Math.ceil(g.measureText(text).width) + 56, h = 76;
-    c.width = w; c.height = h;
-    g.font = font;
-    g.fillStyle = 'rgba(11,19,36,0.78)';
-    g.strokeStyle = 'rgba(58,160,255,0.65)';
-    g.lineWidth = 3;
-    const r = 36;
-    g.beginPath();
-    g.moveTo(r, 2); g.lineTo(w - r, 2); g.arc(w - r, h / 2, h / 2 - 2, -Math.PI / 2, Math.PI / 2);
-    g.lineTo(r, h - 2); g.arc(r, h / 2, h / 2 - 2, Math.PI / 2, -Math.PI / 2); g.closePath();
-    g.fill(); g.stroke();
-    g.fillStyle = '#e6edf7'; g.textBaseline = 'middle'; g.textAlign = 'center';
-    g.fillText(text, w / 2, h / 2 + 2);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 4;
-    return { tex: t, aspect: w / h };
-  }
-
-  const glow = glowTexture();
-
-  // --- Nodes --------------------------------------------------------------
-  const NODES = [
-    { name: 'Functions',    pos: [ 2.0,  2.6,  0.5], color: 0xffb900 },
-    { name: 'Service Bus',  pos: [ 5.6,  0.6, -0.8], color: 0x3aa0ff },
-    { name: 'Logic Apps',   pos: [ 2.6, -2.4,  1.0], color: 0x50e6ff },
-    { name: 'Blob Storage', pos: [ 7.4, -2.8,  0.2], color: 0x7fba00 },
-    { name: 'Key Vault',    pos: [ 8.4,  3.2, -1.5], color: 0xc084fc },
-    { name: 'Managed Identity', pos: [ 1.4, -0.1, -2.2], color: 0x00b7c3 },
-  ];
-  const EDGES = [[0,1],[1,2],[1,3],[2,3],[0,4],[1,4],[5,4],[5,0],[5,2],[0,2]];
-
-  const nodeObjs = NODES.map((n, i) => {
-    const group = new THREE.Group();
-    group.position.set(...n.pos);
-    const color = new THREE.Color(n.color);
-
-    const core = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.32, 1),
-      new THREE.MeshBasicMaterial({ color, wireframe: false })
-    );
-    const shell = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.55, 1),
-      new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity: 0.35 })
-    );
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    halo.scale.setScalar(2.6);
-
-    const { tex, aspect } = labelTexture(n.name);
-    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-    const lh = 0.42;
-    label.scale.set(lh * aspect, lh, 1);
-    label.position.set(0, -0.95, 0);
-
-    group.add(halo, core, shell, label);
-    root.add(group);
-    return { group, core, shell, halo, phase: i * 1.3, base: new THREE.Vector3(...n.pos) };
-  });
-
-  // --- Edges (slightly curved) ---------------------------------------------
-  const curves = EDGES.map(([a, b]) => {
-    const pa = nodeObjs[a].base, pb = nodeObjs[b].base;
-    const mid = pa.clone().add(pb).multiplyScalar(0.5);
-    mid.z += 0.8; mid.y += 0.3;
-    const curve = new THREE.QuadraticBezierCurve3(pa.clone(), mid, pb.clone());
-    const geo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(40));
-    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
-      color: 0x3aa0ff, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    root.add(line);
-    return curve;
-  });
-
-  // --- Messages flowing along edges ----------------------------------------
-  const PER_EDGE = 3;
-  const msgCount = curves.length * PER_EDGE;
-  const msgs = [];
-  const msgPositions = new Float32Array(msgCount * 3);
-  for (let e = 0; e < curves.length; e++) {
-    for (let k = 0; k < PER_EDGE; k++) {
-      msgs.push({ curve: curves[e], t: Math.random(), speed: 0.08 + Math.random() * 0.1, dir: Math.random() < 0.5 ? 1 : -1 });
+  // --- Light: metal looks like what it reflects, so build a small photo studio to reflect ---
+  function studio() {
+    const room = new THREE.Scene();
+    room.background = new THREE.Color(0x02050d);
+    const panel = (color, power, w, h, x, y, z) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
+      m.position.set(x, y, z); m.lookAt(0, 0, 0); room.add(m);
+    };
+    panel(0x9cc8ff, 9, 5, 7, -8, 5, 5);
+    panel(0xffa860, 9, 3, 6, 9, 1, 4);
+    panel(0x2f7dff, 7, 14, 2, 0, 9, -3);
+    panel(0x1f5fff, 4, 3, 9, -9, -3, -3);
+    panel(0xffffff, 7, 0.6, 9, 3.5, 3, 9);
+    panel(0xffe2c0, 3, 8, 1.2, 0, -8, 6);
+// Soft fill behind the camera. It fades across, so flat brass faces shade and shimmer as they turn.
+    const fill = new THREE.PlaneGeometry(22, 14, 4, 4);
+    const shade = [];
+    for (let i = 0; i < fill.attributes.position.count; i++) {
+      const t = (fill.attributes.position.getX(i) / 22 + 0.5) * 0.6 + (fill.attributes.position.getY(i) / 14 + 0.5) * 0.4;
+      const k = 0.12 + 1.7 * t * t;
+      shade.push(k, k * 0.8, k * 0.6);
     }
+    fill.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
+    const fillMesh = new THREE.Mesh(fill, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    fillMesh.position.set(0, 1, 14);
+    room.add(fillMesh);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const map = pmrem.fromScene(room, 0.03).texture;
+    pmrem.dispose();
+    return map;
   }
-  const msgGeo = new THREE.BufferGeometry();
-  msgGeo.setAttribute('position', new THREE.BufferAttribute(msgPositions, 3));
-  const msgPoints = new THREE.Points(msgGeo, new THREE.PointsMaterial({
-    map: glow, color: 0xbfe6ff, size: 0.38, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  }));
-  root.add(msgPoints);
+  scene.environment = studio();
+  scene.environmentIntensity = 0.9;
 
-  // --- Background dust -------------------------------------------------------
-  const DUST = 600;
+  const key = new THREE.DirectionalLight(0xcfe2ff, 2.4);
+  key.position.set(-5, 7, 10);
+  key.castShadow = true;
+  Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 25 });
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.normalBias = 0.02;
+  key.shadow.radius = 4;
+  const warm = new THREE.DirectionalLight(0xffa55c, 1.6);
+  warm.position.set(8, -1, 5);
+  scene.add(key, key.target, warm);
+
+  // --- Clock -------------------------------------------------------------------
+  const rig = new THREE.Group(); // placed on screen by layout()
+  rig.add(model);
+  scene.add(rig);
+  const part = Object.fromEntries(model.children.map((o) => [o.name, o]));
+  const home = Object.fromEntries(model.children.map((o) => [o.name, o.position.clone()]));
+  const moon = model.getObjectByName('Moon');
+
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    const m = o.material;
+    if (m.name === 'glass') {
+      // Plain transparency with strong reflections: far cheaper than real refraction.
+      o.material = new THREE.MeshPhysicalMaterial({
+        color: 0x9fd0ff, roughness: 0.04, transparent: true, opacity: 0.16, envMapIntensity: 0.9, depthWrite: false,
+      });
+      o.castShadow = o.receiveShadow = false;
+      o.renderOrder = 2;
+    } else if (m.name === 'enamel') m.envMapIntensity = 0.45;
+    else if (m.name === 'sun') m.emissiveIntensity = 0.7;
+    else if (m.name === 'jewel') m.emissiveIntensity = 2.5;
+  });
+
+  // --- Messages: comets running round the rail -------------------------------------
+  const TAIL = 26;
+  const COLORS = [0x18a8ff, 0xff8420, 0x2f62ff];
+  const comets = Array.from({ length: 11 }, (_, i) => ({
+    angle: (i / 11) * TAU + Math.sin(i * 7.3) * 0.18, speed: 0.16 + 0.05 * Math.sin(i * 3.1), color: new THREE.Color(COLORS[i % 3]),
+  }));
+  const beads = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.062, 12, 8), new THREE.MeshBasicMaterial({ toneMapped: true }), comets.length * TAIL);
+  beads.frustumCulled = false;
+  const beadColor = new THREE.Color();
+  comets.forEach((c, i) => {
+    for (let k = 0; k < TAIL; k++) {
+      const fade = 1 - k / TAIL;
+      beads.setColorAt(i * TAIL + k, beadColor.copy(c.color).multiplyScalar(0.25 + 3.2 * fade * fade));
+    }
+  });
+  const rail = new THREE.Group();
+  rail.add(part.RailGlass, part.RailBrackets, beads);
+  for (const o of rail.children) o.position.set(0, 0, 0);
+  rail.position.copy(home.RailGlass);
+  model.add(rail);
+
+  // --- Gold dust ---------------------------------------------------------------------
+  const DUST = 420;
   const dustPos = new Float32Array(DUST * 3);
   for (let i = 0; i < DUST; i++) {
-    dustPos[i * 3] = (Math.random() - 0.5) * 50;
-    dustPos[i * 3 + 1] = (Math.random() - 0.5) * 30;
-    dustPos[i * 3 + 2] = -Math.random() * 25 - 2;
+    dustPos[i * 3] = (Math.random() - 0.5) * 34;
+    dustPos[i * 3 + 1] = (Math.random() - 0.5) * 20;
+    dustPos[i * 3 + 2] = -Math.random() * 18 + 3;
   }
   const dustGeo = new THREE.BufferGeometry();
   dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
-  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0x3a6aa8, size: 0.06, transparent: true, opacity: 0.7 }));
+  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+    color: 0x7fa8e0, size: 0.035, transparent: true, opacity: 0.55, depthWrite: false,
+  }));
   scene.add(dust);
 
-  // --- Layout ----------------------------------------------------------------
-  function resize() {
-    const w = canvas.clientWidth || window.innerWidth;
-    const h = canvas.clientHeight || window.innerHeight;
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    // On narrow screens centre the graph behind the text; on wide ones push it right.
-    const narrow = w < 760;
-    root.position.set(narrow ? -3.3 : 1.6, narrow ? 1.5 : 0, 0);
-    root.scale.setScalar(narrow ? 0.75 : 0.95);
-  }
-  window.addEventListener('resize', resize);
-  resize();
+  // --- Exploded view: how far each layer slides along the axle ------------------------
+  const SPREAD = {
+    BackGear72: -2.5, BackGear56: -2.5, BackGear40: -2.5, Dial: -1.5,
+    Gear48: -0.1, Gear26: -0.1, Gear20: -0.1, Gear34: -0.1, Axle: 0.6,
+    Zodiac: 1.0, HandSun: 1.9, HandMoon: 2.15, HandTime: 2.4,
+  };
+  const RAIL_SPREAD = 3.3;
+  const labels = [...document.querySelectorAll('.clock-label')].map((el) => ({ el, layer: el.dataset.layer }));
+  const ANCHORS = { // points on the model that the labels hang from
+    gearsBack: () => [part.BackGear56, 0, 1.15], dial: () => [part.Dial, 0, 2.7], gears: () => [part.Gear34, 0, -0.45],
+    zodiac: () => [part.Zodiac, 0, 1.37], hands: () => [part.HandTime, 0, 0], rail: () => [rail, 0, -RAIL_R],
+  };
 
-  // --- Mouse parallax -------------------------------------------------------
-  const target = { x: 0, y: 0 }, cur = { x: 0, y: 0 };
+  // --- Rendering ---------------------------------------------------------------------
+  const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+  const composer = new EffectComposer(renderer, target);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.24, 0.5, 1);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+
+  let width = 1, height = 1, narrow = false, maxRatio = 1.75;
+  const track = document.querySelector('.hero-track');
+  const hero = track.querySelector('.hero');
+  let overflow = 0; // how much taller than the window the hero is, as on phones
+  const copy = document.querySelector('.hero-content');
+
+  function resize() {
+    width = canvas.clientWidth || window.innerWidth;
+    height = canvas.clientHeight || window.innerHeight;
+    narrow = width < 900;
+    // A tall hero scrolls to its end first, so the buttons can be reached, and only then sticks.
+    overflow = Math.max(0, height - window.innerHeight);
+    hero.style.top = `${-overflow}px`;
+    const ratio = Math.min(window.devicePixelRatio || 1, maxRatio);
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(width, height, false);
+    composer.setPixelRatio(ratio);
+    composer.setSize(width, height);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+  }
+
+  // Scroll progress through the hero: 0 at rest, 1 when fully taken apart.
+  function scrollProgress() {
+    const room = track.offsetHeight - height;
+    return room > 10 ? clamp01((-track.getBoundingClientRect().top - overflow) / room) : 0;
+  }
+
+  function layout(open) {
+    const unit = (2 * CAM_Z * Math.tan((camera.fov * Math.PI) / 360)) / height; // world size of one CSS pixel
+    const phoneR = Math.min(width * 0.42, (Math.min(height, window.innerHeight) * 0.48 - 90) / 2);
+    const rest = narrow
+      ? { x: width * 0.5, y: 80 + phoneR, r: phoneR }
+      : { x: width * 0.765, y: height * 0.52, r: Math.min(height * 0.36, width * 0.205) };
+    const apart = narrow
+      ? { x: width * 0.5, y: overflow + window.innerHeight * 0.5, r: width * 0.27 }
+      : { x: width * 0.5, y: height * 0.52, r: Math.min(height * 0.27, width * 0.18) };
+    const x = lerp(rest.x, apart.x, open), y = lerp(rest.y, apart.y, open), r = lerp(rest.r, apart.r, open);
+    rig.position.set((x - width / 2) * unit, (height / 2 - y) * unit, 0);
+    rig.scale.setScalar((r * unit) / 3.1);
+  }
+
+  // --- Animation ---------------------------------------------------------------------
+  const pointer = { x: 0, y: 0 }, eased = { x: 0, y: 0 };
   window.addEventListener('pointermove', (e) => {
-    target.x = (e.clientX / window.innerWidth - 0.5) * 2;
-    target.y = (e.clientY / window.innerHeight - 0.5) * 2;
+    pointer.x = (e.clientX / window.innerWidth - 0.5) * 2;
+    pointer.y = (e.clientY / window.innerHeight - 0.5) * 2;
   }, { passive: true });
 
-  // --- Loop ----------------------------------------------------------------
-  const clock = new THREE.Clock();
-  let running = false, rafId = 0, heroVisible = true;
-  const tmp = new THREE.Vector3();
+  const dir = (a, b) => Math.atan2(home[b].y - home[a].y, home[b].x - home[a].x);
+  const matrix = new THREE.Matrix4(), v = new THREE.Vector3();
+  let time = 0, open = 0;
 
-  function update(dt, time) {
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i];
-      m.t += m.speed * dt * m.dir;
-      if (m.t > 1) m.t -= 1; else if (m.t < 0) m.t += 1;
-      m.curve.getPoint(m.t, tmp);
-      msgPositions[i * 3] = tmp.x; msgPositions[i * 3 + 1] = tmp.y; msgPositions[i * 3 + 2] = tmp.z;
-    }
-    msgGeo.attributes.position.needsUpdate = true;
+  function update(dt, settled) {
+    time += dt;
+    const goal = scrollProgress();
+    open = settled ? goal : lerp(open, goal, 1 - Math.exp(-dt * 7));
+    const spread = smooth((open - 0.08) / 0.62);
 
-    for (const n of nodeObjs) {
-      const pulse = 1 + Math.sin(time * 1.6 + n.phase) * 0.06;
-      n.halo.scale.setScalar(2.6 * pulse);
-      n.shell.rotation.y = time * 0.25 + n.phase;
-      n.shell.rotation.x = time * 0.15;
-      n.group.position.y = n.base.y + Math.sin(time * 0.6 + n.phase) * 0.08;
-    }
+    // Hands sweep into place on load, then keep Prague time.
+    const now = new Date();
+    const intro = settled ? 1 : 1 - Math.pow(1 - clamp01(time / 2.6), 4);
+    const hour = NOON - ((pragueHours(now) - 12) / 24) * TAU + (1 - intro) * 5;
+    const phase = moonPhase(now);
+    part.HandTime.rotation.z = hour;
+    part.HandSun.rotation.z = hour + 0.42 + (1 - intro) * 2;
+    part.HandMoon.rotation.z = hour + 0.42 + phase - (1 - intro) * 3;
+    moon.rotation.set(0, 0, 0);
+    moon.rotateZ(-part.HandMoon.rotation.z);
+    moon.rotateY(Math.PI / 2 - phase);
 
-    cur.x += (target.x - cur.x) * 0.05;
-    cur.y += (target.y - cur.y) * 0.05;
-    camera.position.x = cur.x * 0.9;
-    camera.position.y = -cur.y * 0.6;
-    camera.lookAt(0, 0, 0);
-    dust.rotation.y = time * 0.01;
+    // Gear train
+    const a = time * 0.16 + (1 - intro) * 4;
+    const b = mesh(a, 48, 26, dir('Gear48', 'Gear26'));
+    part.Gear48.rotation.z = a;
+    part.Gear26.rotation.z = b;
+    part.Gear20.rotation.z = mesh(b, 26, 20, dir('Gear26', 'Gear20'));
+    part.Gear34.rotation.z = mesh(a, 48, 34, dir('Gear48', 'Gear34'));
+    part.BackGear72.rotation.z = time * 0.05;
+    part.BackGear56.rotation.z = -time * 0.064;
+    part.BackGear40.rotation.z = time * 0.09;
+
+    // The zodiac ring rides off-centre around the axle, as on the real clock.
+    const z = 0.5 - time * 0.03;
+    part.Zodiac.rotation.z = z;
+    part.Zodiac.position.set(0.5 * Math.cos(z + 0.4), 0.5 * Math.sin(z + 0.4), 0);
+
+    for (const name in SPREAD) part[name].position.z = home[name].z + SPREAD[name] * spread;
+    rail.position.z = home.RailGlass.z + RAIL_SPREAD * spread;
+
+    comets.forEach((c, i) => {
+      const head = c.angle - time * c.speed;
+      for (let k = 0; k < TAIL; k++) {
+        const t = head + k * 0.0125, s = Math.pow(1 - k / TAIL, 0.7);
+        matrix.makeScale(s, s, s).setPosition(RAIL_R * Math.cos(t), RAIL_R * Math.sin(t), 0);
+        beads.setMatrixAt(i * TAIL + k, matrix);
+      }
+    });
+    beads.instanceMatrix.needsUpdate = true;
+
+    const ease = 1 - Math.exp(-dt * 3);
+    eased.x += (pointer.x - eased.x) * ease;
+    eased.y += (pointer.y - eased.y) * ease;
+    const sway = 1 - spread * 0.7;
+    model.rotation.set(
+      0.06 + spread * 0.24 + (eased.y * 0.12 + Math.sin(time * 0.35) * 0.02) * sway,
+      lerp(-0.42, -1.02, spread) + (eased.x * 0.2 + Math.sin(time * 0.27) * 0.05) * sway, 0);
+    dust.rotation.y = time * 0.006 + eased.x * 0.02;
+
+    layout(spread);
+    camera.position.set(0, 0, CAM_Z);
+    track.style.setProperty('--shade', 1 - spread);
+    copy.style.opacity = 1 - smooth(open / 0.22);
+    copy.classList.toggle('is-away', open > 0.2);
+    placeLabels(smooth((open - 0.6) / 0.2));
   }
 
-  function frame() {
+  function placeLabels(alpha) {
+    if (alpha) scene.updateMatrixWorld();
+    for (const { el, layer } of labels) {
+      el.style.opacity = alpha;
+      if (!alpha) continue;
+      const [obj, x, y] = ANCHORS[layer]();
+      // Offset from the part's centre, ignoring the part's own spin.
+      v.copy(obj.position).add({ x, y, z: 0 });
+      model.localToWorld(v).project(camera);
+      el.style.transform = `translate(${((v.x + 1) / 2) * width}px, ${((1 - v.y) / 2) * height}px)`;
+    }
+  }
+
+  // --- Loop ----------------------------------------------------------------------------
+  let running = false, rafId = 0, last = 0, heroVisible = true, slow = 0;
+
+  // Steps quality down when a device can't keep up.
+  function watchSpeed(ms) {
+    slow = ms > 30 ? slow + 1 : Math.max(0, slow - 0.5);
+    if (slow < 45) return;
+    slow = 0;
+    if (maxRatio > 1) { maxRatio = maxRatio > 1.25 ? 1.25 : 1; resize(); }
+    else if (key.castShadow) key.castShadow = false;
+    else bloom.enabled = false;
+  }
+
+  function frame(now) {
     rafId = requestAnimationFrame(frame);
-    const dt = Math.min(clock.getDelta(), 0.05);
-    update(dt, clock.elapsedTime);
-    renderer.render(scene, camera);
+    const ms = now - last;
+    last = now;
+    watchSpeed(ms);
+    update(Math.min(ms / 1000, 0.05), false);
+    composer.render();
   }
 
-  function renderStatic() { update(0, 0); renderer.render(scene, camera); }
+  function renderStatic() { update(0, true); composer.render(); }
 
   function start() {
     if (running || reducedMotion.matches || document.hidden || !heroVisible) return;
-    running = true; clock.getDelta(); frame();
+    running = true; last = performance.now(); rafId = requestAnimationFrame(frame);
   }
   function stop() { running = false; cancelAnimationFrame(rafId); }
 
   document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
   reducedMotion.addEventListener?.('change', () => { if (reducedMotion.matches) { stop(); renderStatic(); } else start(); });
-  if ('IntersectionObserver' in window) {
-    new IntersectionObserver(([entry]) => {
-      heroVisible = entry.isIntersecting;
-      heroVisible ? start() : stop();
-    }).observe(canvas);
-  }
-  window.addEventListener('resize', () => { if (!running) renderStatic(); });
-
+  new IntersectionObserver(([entry]) => {
+    heroVisible = entry.isIntersecting;
+    heroVisible ? start() : stop();
+  }).observe(canvas);
+  window.addEventListener('resize', () => { resize(); if (!running) renderStatic(); });
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); stop(); fallback('WebGL context lost'); });
 
-  renderStatic();
+  resize();
+  if (reducedMotion.matches) renderStatic();
+  canvas.classList.add('is-ready');
   start();
 }

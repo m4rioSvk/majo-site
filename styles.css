@@ -23,16 +23,29 @@ a:focus-visible, .btn:focus-visible { outline: 2px solid var(--cyan); outline-of
 .nav-links a { color: var(--muted); text-decoration: none; font-size: .95rem; }
 .nav-links a:hover { color: var(--text); }
 
-.hero { position: relative; min-height: 100vh; min-height: 100svh; display: flex; align-items: center; overflow: hidden; }
-#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* The hero sticks while its track scrolls past, which is when the clock comes apart. */
+.clock-live .hero-track { height: 260vh; height: 260svh; }
+.hero { position: sticky; top: 0; min-height: 100vh; min-height: 100svh; display: flex; align-items: center; overflow: hidden; }
+#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1s; }
+#scene.is-ready { opacity: 1; }
+.clock-labels { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.clock-label { position: absolute; left: 0; top: 0; margin: 0; opacity: 0; width: 0; }
+.clock-label::before { content: ""; position: absolute; left: 0; bottom: 6px; width: 1px; height: 44px; background: linear-gradient(to top, #e0a85a, rgba(224,168,90,.2)); }
+.clock-label b, .clock-label span { position: absolute; left: 0; transform: translateX(-50%); white-space: nowrap; text-align: center; text-shadow: 0 0 12px var(--bg), 0 0 4px var(--bg); }
+.clock-label b { bottom: 72px; font-size: 1rem; }
+.clock-label span { bottom: 52px; font-size: .82rem; color: var(--muted); }
+.clock-label.below::before { bottom: auto; top: 6px; background: linear-gradient(to bottom, #e0a85a, rgba(224,168,90,.2)); }
+.clock-label.below b { bottom: auto; top: 52px; }
+.clock-label.below span { bottom: auto; top: 76px; }
 .hero-fallback { position: absolute; inset: 0; display: none;
   background: radial-gradient(circle at 70% 40%, rgba(0,120,212,.35), transparent 55%), radial-gradient(circle at 20% 80%, rgba(80,230,255,.15), transparent 50%), var(--bg); }
 .no-webgl #scene { display: none; }
 .no-webgl .hero-fallback { display: block; }
-.hero::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+.hero::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: var(--shade, 1);
   background: linear-gradient(90deg, rgba(6,11,22,.92) 0%, rgba(6,11,22,.55) 45%, rgba(6,11,22,0) 75%), linear-gradient(to top, var(--bg) 0%, transparent 25%); }
 .hero-content { position: relative; z-index: 2; padding-top: 64px; pointer-events: none; }
 .hero-content a { pointer-events: auto; }
+.hero-content.is-away { visibility: hidden; }
 .eyebrow { color: var(--cyan); font-size: .85rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 1rem; }
 h1 { font-size: clamp(2.1rem, 5vw, 3.8rem); line-height: 1.1; margin: 0 0 1.25rem; letter-spacing: -.03em; max-width: 16ch; }
 .accent { background: linear-gradient(90deg, var(--azure-2), var(--cyan)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -91,9 +104,19 @@ h3 { margin: 0 0 .5rem; font-size: 1.1rem; }
   .cards { grid-template-columns: 1fr; }
   .about-grid { grid-template-columns: 1fr; gap: 1.5rem; }
 }
+@media (max-width: 899px) {
+  /* Clock on top, words underneath. */
+  .hero { align-items: flex-end; }
+  .hero-content { padding: 48svh 0 4.5rem; }
+  .hero::after { background: linear-gradient(to top, var(--bg) 12%, rgba(6,11,22,.75) 42%, transparent 58%); }
+  .pitch { font-size: 1rem; }
+  .clock-label b { font-size: .8rem; }
+  .clock-label span { display: none; }
+  .clock-label b { bottom: 52px; }
+}
+@media (prefers-reduced-motion: reduce) { .clock-live .hero-track { height: auto; } #scene { transition: none; } }
 @media (max-width: 640px) {
   .nav-links { display: none; }
   .services { grid-template-columns: 1fr; }
-  .hero::after { background: linear-gradient(to top, rgba(6,11,22,.95) 10%, rgba(6,11,22,.5) 100%); }
   .timeline li { flex-direction: column; gap: .6rem; }
 }

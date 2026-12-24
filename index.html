@@ -9,8 +9,12 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script type="importmap">
-  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  { "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+  } }
   </script>
+  <link rel="preload" href="models/clock.glb" as="fetch" crossorigin>
   <script type="module" src="main.js"></script>
 </head>
 <body>
@@ -30,9 +34,17 @@
   </header>
 
   <main id="main">
-    <section class="hero" id="top" aria-labelledby="hero-title">
+    <div class="hero-track" id="top">
+    <section class="hero" aria-labelledby="hero-title">
       <canvas id="scene" aria-hidden="true"></canvas>
       <div class="hero-fallback" aria-hidden="true"></div>
+      <div class="clock-labels" aria-hidden="true">
+        <p class="clock-label" data-layer="gearsBack"><b>Key Vault</b><span>Keeps secrets out of sight</span></p>
+        <p class="clock-label" data-layer="dial"><b>Blob Storage</b><span>Holds the files</span></p>
+        <p class="clock-label below" data-layer="gears"><b>Functions</b><span>Do the work</span></p>
+        <p class="clock-label" data-layer="zodiac"><b>Logic Apps</b><span>Keep the steps in order</span></p>
+        <p class="clock-label below" data-layer="rail"><b>Service Bus</b><span>Carries the messages</span></p>
+      </div>
       <div class="hero-content container">
         <p class="eyebrow">Prague · Freelance (OSVČ) · Azure Integration Services</p>
         <h1 id="hero-title">I connect systems on Azure<br><span class="accent">so the messages get where they need to go.</span></h1>
@@ -44,6 +56,7 @@
       </div>
       <a class="scroll-hint" href="#about" aria-label="Scroll to About">↓</a>
     </section>
+    </div>
 
     <section id="about" class="section container" aria-labelledby="about-title">
       <h2 id="about-title">About</h2>
