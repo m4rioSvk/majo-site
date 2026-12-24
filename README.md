@@ -6,7 +6,9 @@ Plain HTML/CSS/JS. Three.js is loaded from jsDelivr through an import map, so th
 ```
 index.html               page markup and content
 styles.css               dark theme, Azure-blue accents, responsive layout
-main.js                  Three.js hero (nodes, connections, flowing messages)
+main.js                  Three.js hero (astronomical clock, scroll animation)
+models/clock.glb         The clock model, compressed for the web
+models/source/clock.py   Blender script that builds the model
 staticwebapp.config.json Azure Static Web Apps headers and routing
 ```
 
@@ -40,9 +42,16 @@ Custom domain: Static Web App → *Custom domains* → add a CNAME. The TLS cert
 ## GitHub Pages alternative
 Settings → Pages → Deploy from branch → `/ (root)`. `staticwebapp.config.json` is ignored there.
 
+## The clock
+- The long hand shows the current time in Prague on a 24-hour dial, with noon at the top. The moon's phase and
+  position follow the real lunar cycle, approximately. The sun hand and the zodiac ring are decorative.
+- Scrolling takes the clock apart into layers, each labelled with an Azure service. The labels are in `index.html`.
+- To change the model, edit `models/source/clock.py` and follow the commands at the top of that file.
+- Glow, lighting and the running messages are made in `main.js`, not stored in the model.
+
 ## Notes / TODO
 - Replace `your-email@example.com` in `index.html`.
 - Project cards are **placeholders**. Swap in real write-ups, diagrams and repo links.
-- The hero caps pixel ratio at 1.75, pauses when the tab is hidden or scrolled away, renders a single
+- The hero caps pixel ratio at 1.75, lowers its quality if the device is slow, pauses when the tab is hidden or scrolled away, renders a single
   static frame with `prefers-reduced-motion`, and falls back to a CSS gradient if WebGL or the CDN is unavailable.
 - If you add analytics or fonts from another domain, update the CSP in `staticwebapp.config.json`.

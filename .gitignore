@@ -1,0 +1,2 @@
+models/source/*.raw.glb
+__pycache__/
