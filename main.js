@@ -72,6 +72,7 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.95;
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color().setRGB(0.0078, 0.0125, 0.027); // comes out as --bg after tone mapping
@@ -87,24 +88,23 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
         new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
       m.position.set(x, y, z); m.lookAt(0, 0, 0); room.add(m);
     };
-    panel(0x9cc8ff, 9, 5, 7, -8, 5, 5);
+    panel(0x9cc8ff, 6, 4, 7, -10, 5, 2.5);
     panel(0xffa860, 9, 3, 6, 9, 1, 4);
     panel(0x2f7dff, 7, 14, 2, 0, 9, -3);
     panel(0x1f5fff, 4, 3, 9, -9, -3, -3);
-    panel(0xffffff, 7, 0.6, 9, 3.5, 3, 9);
+    panel(0xfff0dc, 4, 0.5, 9, 5.5, 3, 8);
     panel(0xffe2c0, 3, 8, 1.2, 0, -8, 6);
-// Soft fill behind the camera. It fades across, so flat brass faces shade and shimmer as they turn.
-    const fill = new THREE.PlaneGeometry(22, 14, 4, 4);
-    const shade = [];
-    for (let i = 0; i < fill.attributes.position.count; i++) {
-      const t = (fill.attributes.position.getX(i) / 22 + 0.5) * 0.6 + (fill.attributes.position.getY(i) / 14 + 0.5) * 0.4;
-      const k = 0.12 + 1.7 * t * t;
-      shade.push(k, k * 0.8, k * 0.6);
+    // Soft dome on the viewer's side. Flat brass always has some of it to reflect, whichever way it
+    // turns, and the gradient makes it shade and shimmer on the way.
+    const dome = new THREE.SphereGeometry(30, 48, 24);
+    const shade = [], at = dome.attributes.position;
+    for (let i = 0; i < at.count; i++) {
+      const x = at.getX(i) / 30, y = at.getY(i) / 30, z = at.getZ(i) / 30;
+      const k = 0.02 + smooth((z + 0.1) / 0.6) * (0.38 + 0.26 * y - 0.08 * x + 0.24 * Math.sin(x * 5 + y * 4 + 0.6));
+      shade.push(k, k * 0.84, k * 0.64);
     }
-    fill.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
-    const fillMesh = new THREE.Mesh(fill, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-    fillMesh.position.set(0, 1, 14);
-    room.add(fillMesh);
+    dome.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
+    room.add(new THREE.Mesh(dome, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
     const pmrem = new THREE.PMREMGenerator(renderer);
     const map = pmrem.fromScene(room, 0.03).texture;
     pmrem.dispose();
@@ -113,7 +113,7 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   scene.environment = studio();
   scene.environmentIntensity = 0.9;
 
-  const key = new THREE.DirectionalLight(0xcfe2ff, 2.4);
+  const key = new THREE.DirectionalLight(0xcfe2ff, 1.9);
   key.position.set(-5, 7, 10);
   key.castShadow = true;
   Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 25 });
@@ -132,18 +132,51 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   const home = Object.fromEntries(model.children.map((o) => [o.name, o.position.clone()]));
   const moon = model.getObjectByName('Moon');
 
+  // Turned-metal grain: fine rings round each part's centre, drawn in the shader so they stay sharp at any
+  // size. They fade out where they would be finer than a pixel.
+  function engrave(mesh) {
+    const m = mesh.material = mesh.material.clone();
+    const place = { value: new THREE.Vector3(mesh.position.x, mesh.position.y, mesh.scale.x) };
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uPlace = place; // undoes the scale and offset that compression gave the mesh
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform vec3 uPlace; varying vec2 vTurn; varying vec3 vRadial;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vTurn = position.xy * uPlace.z + uPlace.xy;
+          vRadial = normalize(normalMatrix * vec3(vTurn + 1e-5, 0.0));`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+          varying vec2 vTurn; varying vec3 vRadial;
+          float grainHash(float n) { return fract(sin(n * 12.9898) * 43758.5453) - 0.5; }
+          float grain(float x) {
+            float i = floor(x), f = fract(x);
+            return mix(grainHash(i), grainHash(i + 1.0), f * f * (3.0 - 2.0 * f)) * (1.0 - smoothstep(0.3, 0.9, fwidth(x)));
+          }`)
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          float turnR = length(vTurn);
+          float turned = grain(turnR * 46.0) + grain(turnR * 130.0 + 7.0) + grain(turnR * 310.0 + 3.0);
+          normal = normalize(normal + vRadial * turned * 0.2);`);
+    };
+    m.customProgramCacheKey = () => 'turned-metal';
+  }
+
+  // envMapIntensity only counts for a material's own map, not for scene.environment.
+  const reflect = (m, amount) => { m.envMap = scene.environment; m.envMapIntensity = amount; };
+
   model.traverse((o) => {
     if (!o.isMesh) return;
+    if (['brass', 'copper', 'steel'].includes(o.material.name) && !o.parent.name.startsWith('Rail')) engrave(o);
     o.castShadow = o.receiveShadow = true;
     const m = o.material;
     if (m.name === 'glass') {
       // Plain transparency with strong reflections: far cheaper than real refraction.
       o.material = new THREE.MeshPhysicalMaterial({
-        color: 0x9fd0ff, roughness: 0.04, transparent: true, opacity: 0.16, envMapIntensity: 0.9, depthWrite: false,
+        color: 0x9fd0ff, roughness: 0.04, transparent: true, opacity: 0.16, envMap: scene.environment, envMapIntensity: 0.8, depthWrite: false,
       });
       o.castShadow = o.receiveShadow = false;
       o.renderOrder = 2;
-    } else if (m.name === 'enamel') m.envMapIntensity = 0.45;
+    } else if (m.name === 'enamel') reflect(m, 0.14);
+    else if (m.name === 'sky') reflect(m, 0.3);
     else if (m.name === 'sun') m.emissiveIntensity = 0.7;
     else if (m.name === 'jewel') m.emissiveIntensity = 2.5;
   });
@@ -201,12 +234,13 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   // --- Rendering ---------------------------------------------------------------------
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, target);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.24, 0.5, 1);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.2, 0.5, 1);
   composer.addPass(new RenderPass(scene, camera));
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
-  let width = 1, height = 1, narrow = false, maxRatio = 1.75;
+  const MAX_PIXELS = 5e6;
+  let width = 1, height = 1, narrow = false;
   const track = document.querySelector('.hero-track');
   const hero = track.querySelector('.hero');
   let overflow = 0; // how much taller than the window the hero is, as on phones
@@ -219,11 +253,13 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
     // A tall hero scrolls to its end first, so the buttons can be reached, and only then sticks.
     overflow = Math.max(0, height - window.innerHeight);
     hero.style.top = `${-overflow}px`;
-    const ratio = Math.min(window.devicePixelRatio || 1, maxRatio);
+    // Fine engraving needs the screen's real resolution, so only very large canvases are held back.
+    const ratio = Math.min(window.devicePixelRatio || 1, 3, Math.max(1, Math.sqrt(MAX_PIXELS / (width * height))));
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
     composer.setPixelRatio(ratio);
     composer.setSize(width, height);
+    bloom.setSize(width, height); // glow is blurry anyway, so it never needs more than one pixel per CSS pixel
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
   }
@@ -251,18 +287,20 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   // --- Animation ---------------------------------------------------------------------
   const pointer = { x: 0, y: 0 }, eased = { x: 0, y: 0 };
   window.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return; // a finger is scrolling, not pointing
     pointer.x = (e.clientX / window.innerWidth - 0.5) * 2;
     pointer.y = (e.clientY / window.innerHeight - 0.5) * 2;
   }, { passive: true });
 
   const dir = (a, b) => Math.atan2(home[b].y - home[a].y, home[b].x - home[a].x);
   const matrix = new THREE.Matrix4(), v = new THREE.Vector3();
-  let time = 0, open = 0;
+  let time = 0, open = 0, moving = false;
 
   function update(dt, settled) {
     time += dt;
     const goal = scrollProgress();
     open = settled ? goal : lerp(open, goal, 1 - Math.exp(-dt * 7));
+    moving = Math.abs(open - goal) > 0.001;
     const spread = smooth((open - 0.08) / 0.62);
 
     // Hands sweep into place on load, then keep Prague time.
@@ -311,8 +349,8 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
     eased.y += (pointer.y - eased.y) * ease;
     const sway = 1 - spread * 0.7;
     model.rotation.set(
-      0.06 + spread * 0.24 + (eased.y * 0.12 + Math.sin(time * 0.35) * 0.02) * sway,
-      lerp(-0.42, -1.02, spread) + (eased.x * 0.2 + Math.sin(time * 0.27) * 0.05) * sway, 0);
+      0.06 + spread * 0.24 + (eased.y * 0.08 + Math.sin(time * 0.35) * 0.02) * sway,
+      lerp(-0.42, -1.02, spread) + (eased.x * 0.14 + Math.sin(time * 0.27) * 0.05) * sway, 0);
     dust.rotation.y = time * 0.006 + eased.x * 0.02;
 
     layout(spread);
@@ -337,15 +375,17 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
   }
 
   // --- Loop ----------------------------------------------------------------------------
-  let running = false, rafId = 0, last = 0, heroVisible = true, slow = 0;
+  let running = false, rafId = 0, last = 0, heroVisible = true;
+  let warmup = 0, slow = 0, level = 0, ticks = 0;
 
-  // Steps quality down when a device can't keep up.
+  // Drops effects when a device can't keep up, but never sharpness. Battery savers cap pages at
+  // 30 frames a second (33 ms), which is fine, so only slower than that counts.
   function watchSpeed(ms) {
-    slow = ms > 30 ? slow + 1 : Math.max(0, slow - 0.5);
-    if (slow < 45) return;
-    slow = 0;
-    if (maxRatio > 1) { maxRatio = maxRatio > 1.25 ? 1.25 : 1; resize(); }
-    else if (key.castShadow) key.castShadow = false;
+    if (warmup < 60) { warmup++; return; } // shaders are still compiling
+    slow = ms > 42 ? slow + 1 : Math.max(0, slow - 1);
+    if (slow < 40 || level > 1) return;
+    slow = 0; warmup = 0; level++;
+    if (level === 1) key.castShadow = false;
     else bloom.enabled = false;
   }
 
@@ -355,14 +395,16 @@ function init(THREE, model, { EffectComposer, RenderPass, UnrealBloomPass, Outpu
     last = now;
     watchSpeed(ms);
     update(Math.min(ms / 1000, 0.05), false);
+    // Shadows move slowly, so refresh them every third frame, or every frame while the clock is moving a lot.
+    renderer.shadowMap.needsUpdate = ticks++ % 3 === 0 || time < 3 || moving;
     composer.render();
   }
 
-  function renderStatic() { update(0, true); composer.render(); }
+  function renderStatic() { update(0, true); renderer.shadowMap.needsUpdate = true; composer.render(); }
 
   function start() {
     if (running || reducedMotion.matches || document.hidden || !heroVisible) return;
-    running = true; last = performance.now(); rafId = requestAnimationFrame(frame);
+    running = true; warmup = 0; last = performance.now(); rafId = requestAnimationFrame(frame);
   }
   function stop() { running = false; cancelAnimationFrame(rafId); }
 

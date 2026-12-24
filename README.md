@@ -52,6 +52,6 @@ Settings → Pages → Deploy from branch → `/ (root)`. `staticwebapp.config.j
 ## Notes / TODO
 - Replace `your-email@example.com` in `index.html`.
 - Project cards are **placeholders**. Swap in real write-ups, diagrams and repo links.
-- The hero caps pixel ratio at 1.75, lowers its quality if the device is slow, pauses when the tab is hidden or scrolled away, renders a single
+- The hero renders at the screen's full resolution, drops shadows and then glow if the device is slow, pauses when the tab is hidden or scrolled away, renders a single
   static frame with `prefers-reduced-motion`, and falls back to a CSS gradient if WebGL or the CDN is unavailable.
 - If you add analytics or fonts from another domain, update the CSP in `staticwebapp.config.json`.
