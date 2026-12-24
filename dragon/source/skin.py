@@ -83,8 +83,8 @@ def crown_mask(p):
     x = np.abs(p[:, 0])
     eye = np.linalg.norm(p - S.EYE, axis=1) - S.EYE_R
     brow = smoothstep(.40, .56, p[:, 2] - .10 * smoothstep(.75, .95, x))
-    bridge = smoothstep(.27, .15, x) * smoothstep(-.52, -.36, p[:, 2]) * (p[:, 1] < 0)
-    return np.maximum(brow, bridge) * smoothstep(.10, .20, eye)
+    bridge = smoothstep(.27, .15, x) * smoothstep(-.60, -.47, p[:, 2]) * (p[:, 1] < 0)
+    return np.maximum(brow, bridge) * smoothstep(.06, .15, eye)
 
 
 def scale_size(p):
@@ -243,7 +243,7 @@ class Skin:
         a = np.maximum.reduce([crown, .95 * band, .85 * back, .7 * brow, muzzle, np.full(len(p), .30)])
         a = a * smoothstep(.045, .10, op) * smoothstep(.03, .10, eye + 9 * (S.eye_front(p) < 0))
         a = a * (1 - mf * smoothstep(.12, .03, np.abs(zm)))
-        a = a * (1 - .9 * smoothstep(-1.06, -1.18, p[:, 1])) * smoothstep(.09, .17, nose)
+        a = a * (1 - .9 * smoothstep(-1.09, -1.17, p[:, 1])) * smoothstep(.10, .15, nose)
         a = a * (1 - .75 * smoothstep(-.68, -.85, p[:, 2]) * smoothstep(.0, -.3, p[:, 1]))
         return op, zm, mf, nose, a
 
@@ -314,7 +314,7 @@ class Skin:
         c = mix(c, c * [.80, 1.0, 1.13], smoothstep(.52, .75, fbm(q, 1.7, 77, 3)) * .42)
         # Warm shade around the eyes, under the jaw and at the back of the cheeks
         eye = np.linalg.norm(q - S.EYE, axis=1) - S.EYE_R
-        c = mix(c, c * MAUVE * 1.35, smoothstep(.26, .04, eye) * (.40 + .30 * smoothstep(.55, .30, q[:, 0])))
+        c = mix(c, c * MAUVE * 1.35, smoothstep(.26, .04, eye) * smoothstep(.06, .20, q[:, 0]) * (.40 + .25 * smoothstep(.55, .30, q[:, 0])))
         c = mix(c, c * [1.0, .88, .84], smoothstep(-.95, -1.2, q[:, 1]) * .45)
         c = mix(c, c * [.92, .74, .68], smoothstep(-.42, -.95, q[:, 2]) * smoothstep(-1.35, -.95, q[:, 2]) * smoothstep(-.7, .1, q[:, 1]) * .5)
         # Lids, mouth and nostrils
@@ -324,15 +324,14 @@ class Skin:
         rimz = smoothstep(.020, .032, op) * smoothstep(.080, .060, op)
         c = mix(c, CREAM * .93, rimz * .65)
         c = mix(c, srgb('#7d5348'), np.exp(-((np.hypot(ea / .95, eb / .82) - 1) / .035) ** 2) * .6 * top * smoothstep(.80, .45, ea) * smoothstep(-.85, -.5, ea) * (ef > 0))
-        c = mix(c, DARK, smoothstep(.016 + .026 * top, .006 + .018 * top, op) * (.72 + .26 * top))
+        c = mix(c, DARK, smoothstep(.016 + .026 * top, .006 + .018 * top, op) * (.72 + .26 * top) * smoothstep(.10, .05, eye))
         c = mix(c, srgb('#8d5e50'), mf * smoothstep(.026, .008, np.abs(zm)))
         c = mix(c, DARK, mf * smoothstep(.012, .004, np.abs(zm)) * .75)
-        k = q - S.NOSTRIL
-        ca, sa = np.cos(.75), np.sin(.75)
-        no = np.sqrt(((k[:, 0] * ca + k[:, 2] * sa - .01) / .066) ** 2 + ((-k[:, 0] * sa + k[:, 2] * ca) / .034) ** 2)
-        nf = smoothstep(-.88, -.98, q[:, 1])
-        c = mix(c, srgb('#8d5a4c'), smoothstep(1.75, .95, no) * nf * .7)
-        c = mix(c, srgb('#3a1c17'), smoothstep(1.02, .72, no) * nf)
+        no, nt, nd = S.nostril(q)
+        nf = smoothstep(-.80, -.90, q[:, 1]) * smoothstep(.14, .08, np.abs(nd))
+        c = mix(c, srgb('#a06c5c'), smoothstep(.030, .002, no) * nf * .65)
+        c = mix(c, srgb('#a87868'), np.exp(-((no - .105) / .020) ** 2) * smoothstep(.05, .6, nt) * nf * .55)
+        c = mix(c, mix(srgb('#7a4438'), srgb('#34181a'), smoothstep(.25, .8, nt)), smoothstep(.004, -.006, no) * nf)
         c = c * [.95, .94, .935]
         rough = .46 + .16 * n2 - .10 * dome * amt * h + .25 * line * h
         return H, c, rough
@@ -452,9 +451,11 @@ def iris(n=1024):
     c = c * (.62 + .76 * fib)[..., None]
     c = mix(c, gold * 1.15, smoothstep(-.05, .42, y) * smoothstep(.97, .75, k) * .65)     # light pools at the bottom
     c = mix(c, brown, smoothstep(.72, .93, k + (fib - .5) * .10) * .97)
-    c = mix(c, brown, smoothstep(.62, .50, k + (fib - .5) * .10) * .8)
-    c = mix(c, srgb('#0b0a10') * np.ones(3), smoothstep(.535, .505, k))
-    blue = smoothstep(.50, .1, k) * smoothstep(.15, -.35, y / R)
+    # Upright pupil with softly pointed ends
+    pu = (np.abs(x * 1.25 / R / .41) ** 1.85 + np.abs(y * 1.25 / R / .63) ** 1.85) ** (1 / 1.85)
+    c = mix(c, brown, smoothstep(1.30, .98, pu + (fib - .5) * .25) * .8)
+    c = mix(c, srgb('#0b0a10') * np.ones(3), smoothstep(1.03, .97, pu))
+    blue = smoothstep(1., .2, pu) * smoothstep(.15, -.35, y / R)
     c = mix(c, srgb('#4a6a96'), blue * .7)
     white = mix(srgb('#d9c8b8'), srgb('#8f6552'), smoothstep(.66, .92, r))
     c = mix(c, white, smoothstep(.985, 1.03, k))

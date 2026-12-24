@@ -12,8 +12,8 @@ import fast_simplification
 
 GROUND = -2.95
 EYE_R = .385
-EYE = np.array([.510, -.268, .0])
-EYE_YAW = np.radians(21)
+EYE = np.array([.462, -.312, .0])
+EYE_YAW = np.radians(15)
 EYE_D = np.array([np.sin(EYE_YAW), -np.cos(EYE_YAW), 0.])   # where the eye looks
 EYE_X = np.array([np.cos(EYE_YAW), np.sin(EYE_YAW), 0.])    # outwards, across the eye
 EYE_Z = np.array([0., 0., 1.])
@@ -73,58 +73,80 @@ def eye_local(p):
     return q @ EYE_X, q[:, 2], q @ EYE_D
 
 
-def eye_opening(p):
-    """Signed distance (world units, roughly) to the almond between the lids; negative is open."""
-    a, b, f = eye_local(p)
-    tilt = np.radians(15)
+def eye_opening(p, flare=0):
+    """Signed distance (world units, roughly) to the slanted almond between the lids; negative is open.
+    With flare 1 the pointed corners give way to a plain oval, for the hollow in front of the lids."""
+    a, b, _ = eye_local(p)
+    tilt = np.radians(19)
     a, b = a * np.cos(tilt) + b * np.sin(tilt), -a * np.sin(tilt) + b * np.cos(tilt)
-    w = .73
-    top = .575 * np.maximum(1 - np.abs(a / w) ** 2.7, 0) ** .72
-    bot = .60 * np.maximum(1 - np.abs(a / w) ** 2.5, 0) ** .76
-    lim = np.where(b > 0, top, bot)
-    r = np.hypot(a / w, b / np.where(b > 0, .575, .60))
-    d = (r - 1) * .62
-    corner = (np.abs(b) - lim) * .5
-    return np.maximum(d, corner) * EYE_R
+    w = np.where(a > 0, .80, .78)
+    h = np.where(b > 0, .56, .55)
+    lim = h * np.maximum(1 - np.abs(a / w) ** 2.3, 0) ** .86      # both corners run to a point
+    r = np.hypot(a / w, b / h)
+    return np.maximum((r - 1) * .60, (np.abs(b) - lim) * .62 * (1 - flare) - .3 * flare) * EYE_R
 
 
 def eye_front(p):
     return eye_local(p)[2]
 
 
-NOSTRIL = np.array([.225, -1.130, -.500])
+NOSTRIL = np.array([.215, -1.100, -.490])
+NOSE_D = np.array([.50, -.85, .17]) / np.linalg.norm([.50, -.85, .17])       # out of the nostril
+NOSE_U = np.array([.84, .0, .54]) - NOSE_D * (np.array([.84, .0, .54]) @ NOSE_D)   # along the slit, up and out
+NOSE_U = NOSE_U / np.linalg.norm(NOSE_U)
+NOSE_W = np.cross(NOSE_D, NOSE_U)
+
+
+def nostril(p):
+    """A curved teardrop: distance to its outline, position along it (1 at the round upper end), depth."""
+    q = p - NOSTRIL
+    u, w, n = q @ NOSE_U, q @ NOSE_W, q @ NOSE_D
+    w = w * NOSE_SIDE + 5.0 * (u - .02) ** 2 - .008
+    c = np.clip(u, -.085, .040)
+    t = (c + .085) / .125
+    return np.hypot(u - c, w) - (.007 + .031 * t ** 1.1), t, n
+
+
+NOSE_SIDE = 1.
 
 
 def sdf(P):
     p = np.array(P, float)
     p[:, 0] = np.abs(p[:, 0])
     # Skull, broad flat face, cheeks and a short tapering muzzle
-    d = ell(p, (0, .05, .17), (.95, .83, .90))
-    d = smin(d, ell(p, (0, -.12, -.01), (.955, .70, .62)), .16)
+    d = ell(p, (0, .05, .17), (.95, .775, .90))
+    d = smin(d, ell(p, (0, -.12, -.01), (.955, .615, .62)), .16)
     d = smin(d, ell(p, (.44, -.16, -.33), (.45, .52, .38)), .20)
-    d = smin(d, cap(p, (0, -.52, .10), (0, -.84, -.38), .27, .28), .20)
     d = smin(d, ell(p, (0, -.76, -.555), (.42, .53, .315), -.08), .25)
     jaw = ell(p, (0, -.52, -.84), (.37, .55, .195), .10)
     jaw = smin(jaw, ell(p, (.32, -.16, -.60), (.34, .46, .21), .28), .20)
     d = smin(d, jaw, .13)
     # Brow, lids and eye socket
-    d = smin(d, cap(p, (.42, -.64, .36), (.56, -.60, .38), .005, .03), .22)
-    d = smin(d, cap(p, (.54, -.61, .37), (.86, -.30, .30), .03, .035), .20)
+    d = smin(d, cap(p, (.34, -.60, .47), (.56, -.585, .43), .005, .03), .20)
+    d = smin(d, cap(p, (.56, -.585, .43), (.86, -.30, .31), .03, .035), .18)
     hollow = np.linalg.norm((p - EYE - EYE_D * EYE_R) / [1, 1, .92], axis=1)
     d = d + .008 * np.exp(-((hollow - .36) / .10) ** 2)
     # Pull the face back from the eyeball so the lids hug it
-    d = smax(d, EYE_R + .020 - np.linalg.norm(p - EYE - EYE_D * .06, axis=1), .18)
-    d = smin(d, np.linalg.norm(p - EYE, axis=1) - (EYE_R + .040), .16)
+    d = smax(d, EYE_R + .020 - np.linalg.norm(p - EYE - EYE_D * .06, axis=1), .12)
+    # The bridge runs straight down between the eyes to the nose
+    d = smin(d, cap(p, (0, -.47, .34), (0, -.92, -.37), .225, .200), .17)
+    d = smin(d, np.linalg.norm(p - EYE, axis=1) - (EYE_R + .030), .13)
+    off = np.linalg.norm(p - EYE, axis=1) - EYE_R
     front = eye_front(p)
-    op = np.where(front > 0, eye_opening(p), 1.)
-    d = smax(d, -op, .030)
-    d = np.maximum(d, -(np.linalg.norm(p - EYE, axis=1) - (EYE_R + .006)))
-    # Nose
-    d = smin(d, np.linalg.norm(p - (NOSTRIL + [-.005, .085, .012]), axis=1) - .128, .075)
-    q = p - NOSTRIL
-    c, s = np.cos(.75), np.sin(.75)
-    q = np.stack([q[:, 0] * c + q[:, 2] * s, q[:, 1], -q[:, 0] * s + q[:, 2] * c], 1)
-    d = smax(d, -ell(q, (.01, -.02, 0), (.072, .09, .030)), .030)
+    op = np.where(front > 0, eye_opening(p, smoothstep(.015, .10, off)), 1.)
+    # The lid margin slopes down to the eyeball, so no gap shows at the edge
+    op = op - .95 * np.minimum(off, .035) - .55 * np.clip(off - .035, 0, .16)
+    d = smax(d, -op, .016 + .06 * smoothstep(.03, .10, off))
+    d = np.maximum(d, -(np.linalg.norm(p - EYE, axis=1) - (EYE_R - .030)))
+    # Nose: a broad blunt pad, a wing curling over each nostril, and a teardrop slit
+    q = np.abs(p - [0, -.90, -.585]) - [.120, .060, .040]
+    pad = np.linalg.norm(np.maximum(q, 0), axis=1) + np.minimum(q.max(1), 0) - .190
+    d = smin(d, pad, .16)
+    d = smin(d, ell(p, NOSTRIL + [-.012, .090, .018], (.112, .170, .108), .45), .065)
+    o, t, dep = nostril(p)
+    wing = smoothstep(.05, .6, t) * smoothstep(.16, .06, np.abs(dep))
+    d = d - wing * (.034 * np.exp(-((o - .034) / .030) ** 2) - .013 * np.exp(-((o - .105) / .022) ** 2))
+    d = smax(d, -np.maximum(o, -dep - .10), .022)
     # Mouth line with soft lips
     zm, f = p[:, 2] - mouth_z(p), mouth_fade(p)
     near = smoothstep(.25, .0, np.abs(d))
@@ -401,10 +423,10 @@ def spikes():
         put(o, d, L, ra, .05, (0, .35, -.05) if o[2] < -1.8 else (0, .1, .05), half=True, along=(0, .3, 1), bend=(0, .12, -.42), power=.75)
     # Brow: short thorns lying back along an arch, clear of the lid.
     # (across the eye, height, length, half width, outward lean, upward lean)
-    for a, b, L, r, o, u in [(-.330, .400, .150, .046, .0, 2.2), (-.165, .425, .195, .060, .25, 1.8), (.020, .440, .190, .064, .55, 1.4),
+    for a, b, L, r, o, u in [(-.330, .400, .175, .050, .0, 2.2), (-.165, .425, .205, .064, .25, 1.8), (.020, .440, .220, .066, .55, 1.4),
                              (.185, .415, .175, .062, .85, 1.0), (.300, .355, .135, .054, 1.0, .60), (.365, .285, .105, .043, 1.0, .50),
                              (.405, .215, .065, .034, 1.0, .40)]:
-        put(EYE + EYE_X * a + EYE_Z * b - EYE_D * .35, EYE_D, L, r, r * .62, tuple(EYE_X * o * .55 + EYE_Z * u * .75 + np.array([0, 1.75, 0])),
+        put(EYE + EYE_X * a + EYE_Z * b - EYE_D * .35, EYE_D, L, r, r * .62, tuple(EYE_X * o * .55 + EYE_Z * u * .75 + np.array([0, 1.3 + .45 * smoothstep(-.1, .2, a), 0])),
             sink=.03, along=EYE_X * .7 - EYE_Z * .3, bend=(.02, .22, -.04), power=.8)
     # Cheek frill
     for o, d, L, r in [((.4, .02, -.06), (1, .16, -.02), .26, .100), ((.4, .02, -.27), (1, .14, -.04), .33, .120),
