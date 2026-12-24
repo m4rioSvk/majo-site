@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Little dragon 3D model</title>
+<meta name="claude:search" content="An interactive 3D viewer for a small cream-coloured dragon with golden eyes, horns and webbed ears in a teal forest. Drag to rotate, pinch or scroll to zoom. The dragon looks at the pointer and blinks. Built with Three.js from a GLB model.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#12262a;color:#f3e9d8;font:16px/1.4 "Alegreya Sans","Gill Sans","Trebuchet MS",sans-serif;overflow:hidden;color-scheme:dark}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline-offset:-3px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));display:flex;gap:10px;justify-content:center;pointer-events:none}
+button{pointer-events:auto;font:inherit;color:inherit;background:#17302fe0;border:1px solid #58706a;border-radius:22px;height:44px;padding:0 16px;white-space:nowrap;cursor:pointer}
+button[aria-pressed=true]{background:#f0c266;color:#1c2a22;border-color:#f0c266}
+button:focus-visible,canvas:focus-visible{outline:2px solid #f0c266;outline-offset:2px}
+#msg{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;padding:24px;text-align:center}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D dragon. Drag to rotate, tap the dragon to make it blink."></canvas>
+<div id="msg" role="status">Waking the dragon…</div>
+<div id="bar">
+  <button id="home">Picture view</button>
+  <button id="spin" aria-pressed="false">Turntable</button>
+  <button id="look" aria-pressed="true">Follow me</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const canvas = document.getElementById('view');
+const msg = document.getElementById('msg');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 3));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x12262a);
+scene.fog = new THREE.Fog(0x12282b, 27, 52);
+const camera = new THREE.PerspectiveCamera(20, 1, 1, 120);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.minDistance = 5;
+controls.maxDistance = 40;
+controls.minPolarAngle = 0.75;
+controls.maxPolarAngle = 1.62;
+controls.autoRotateSpeed = 1.1;
+
+let seed = 11;
+const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const between = (a, b) => a + (b - a) * rnd();
+
+// ---------------------------------------------------------------- the forest
+// Painted once onto a canvas that wraps around the scene.
+function forest() {
+  const W = 4096, H = 2048;
+  const make = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+  const out = make(), g = out.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  [[0, '#16343a'], [.3, '#2c5a62'], [.52, '#3a6a70'], [.72, '#1f464b'], [1, '#0c1c1c']].forEach(([a, c]) => sky.addColorStop(a, c));
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  // Draws at x and again one turn away, so the seam disappears
+  const wrap = (c, x, r, f) => { for (const o of [0, -W, W]) if (x + o > -r && x + o < W + r) { c.save(); c.translate(x + o, 0); f(c); c.restore(); } };
+  const glow = (x, y, r, col) => wrap(g, x, r, (c) => {
+    const q = c.createRadialGradient(0, y, 0, 0, y, r);
+    q.addColorStop(0, col); q.addColorStop(1, col.replace(/[\d.]+\)$/, '0)'));
+    c.fillStyle = q; c.fillRect(-r, y - r, r * 2, r * 2);
+  });
+  for (let i = 0; i < 7; i++) glow(i * W / 7 + between(-120, 120), between(520, 900), between(420, 760), 'rgba(120,170,165,0.32)');
+  const layer = (n, blur, trunk, leaf, size, y0, y1) => {
+    const c = make(), k = c.getContext('2d');
+    for (let i = 0; i < n; i++) {
+      const x = (i + between(.1, .9)) * W / n, w = size * between(.5, 1.2), lean = between(-90, 90);
+      wrap(k, x, 700, (q) => {
+        const t = q.createLinearGradient(-w, 0, w, 0);
+        t.addColorStop(0, trunk[0]); t.addColorStop(.35, trunk[1]); t.addColorStop(1, trunk[2]);
+        q.fillStyle = t;
+        q.beginPath();
+        q.moveTo(-w * 1.5, H); q.quadraticCurveTo(-w * .6, H * .62, lean - w * .6, -20);
+        q.lineTo(lean + w * .6, -20); q.quadraticCurveTo(w * .6, H * .62, w * 1.7, H);
+        q.fill();
+      });
+      for (let b = 0; b < 3; b++) {
+        const y = between(150, 760), s = rnd() < .5 ? -1 : 1, L = between(180, 420), up = between(60, 220);
+        wrap(k, x, 900, (q) => {
+          q.strokeStyle = trunk[1]; q.lineCap = 'round'; q.lineWidth = w * between(.25, .5);
+          q.beginPath(); q.moveTo(lean * (1 - y / H), y); q.quadraticCurveTo(s * L * .5, y - up * .2, s * L, y - up); q.stroke();
+        });
+      }
+    }
+    const clump = (x, y, r, m) => {
+      for (let j = 0; j < m; j++) {
+        const a = between(0, 6.28), d = Math.sqrt(rnd()) * r, s = between(9, 24) * size / 60;
+        const px = x + Math.cos(a) * d * 1.5, py = y + Math.sin(a) * d * .7;
+        const light = (1 - (py - y) / r) * .5 + between(-.25, .25);
+        wrap(k, px, 60, (q) => {
+          q.fillStyle = leaf[Math.max(0, Math.min(leaf.length - 1, Math.floor(light * leaf.length)))];
+          q.translate(0, py); q.rotate(between(-.9, .9)); q.beginPath(); q.ellipse(0, 0, s, s * .45, 0, 0, 7); q.fill();
+        });
+      }
+    };
+    for (let i = 0; i < n * 3; i++) clump(rnd() * W, between(-40, 560) * (.55 + .45 * rnd()), between(110, 230), 130);
+    for (let i = 0; i < n * 3; i++) clump(rnd() * W, between(y0, y1), between(110, 240), 150);
+    g.filter = `blur(${blur}px)`; g.drawImage(c, 0, 0); g.filter = 'none';
+  };
+  layer(15, 11, ['#3a656a', '#33595f', '#2b4c53'], ['#24484c', '#2f585a', '#3f6c66', '#55806f'], 46, 1010, 1160);
+  for (let i = 0; i < 5; i++) glow(i * W / 5 + 300, between(500, 800), 520, 'rgba(110,160,150,0.20)');
+  layer(9, 5, ['#4c5b4c', '#2c4040', '#1b2e31'], ['#142c2c', '#1e3d36', '#335541', '#587146', '#82904f'], 82, 1080, 1230);
+  // Late sun through the canopy, behind the dragon's right shoulder
+  glow(SUN * W, 360, 900, 'rgba(255,226,150,0.55)');
+  glow(SUN * W, 330, 380, 'rgba(255,240,190,0.65)');
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 8; i++) wrap(g, SUN * W + between(-200, 260), 900, (c) => {
+    const q = c.createLinearGradient(0, 100, 0, 1500);
+    q.addColorStop(0, 'rgba(255,225,150,0.13)'); q.addColorStop(1, 'rgba(255,225,150,0)');
+    const a = between(-120, 340), w = between(20, 80);
+    c.fillStyle = q; c.beginPath(); c.moveTo(0, 60); c.lineTo(w, 60); c.lineTo(a + w * 3, 1500); c.lineTo(a, 1500); c.fill();
+  });
+  g.globalCompositeOperation = 'source-over';
+  const floor = g.createLinearGradient(0, 1165, 0, 1262);
+  floor.addColorStop(0, 'rgba(18,40,43,0)'); floor.addColorStop(1, 'rgba(18,40,43,1)');
+  g.fillStyle = floor; g.fillRect(0, 1090, W, H);
+  const t = new THREE.CanvasTexture(out);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.repeat.x = 3;
+  t.anisotropy = 4;
+  return t;
+}
+const HOME = THREE.MathUtils.degToRad(37);
+const SUN = 0.5;
+const backdrop = new THREE.Mesh(
+  new THREE.CylinderGeometry(44, 44, 46, 96, 1, true),
+  new THREE.MeshBasicMaterial({ map: forest(), side: THREE.BackSide, toneMapped: false, fog: false }),
+);
+backdrop.position.y = -6;
+// Turn the sun to the upper left of the picture view
+backdrop.rotation.y = HOME + Math.PI + 0.72 + 0.36;
+scene.add(backdrop);
+
+// ---------------------------------------------------------------- light
+function skylight() {
+  const s = new THREE.Scene();
+  s.add(new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16), new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: `varying vec3 d;void main(){vec3 n=normalize(d);
+      vec3 c=mix(vec3(.20,.13,.10),vec3(.48,.50,.50),smoothstep(-.6,.6,n.y));
+      c+=vec3(3.4,2.5,1.45)*smoothstep(.72,.97,dot(n,normalize(vec3(-.55,.62,.35))));
+      c+=vec3(.75,.72,.72)*smoothstep(.55,.98,dot(n,normalize(vec3(.75,.35,.75))));
+      c+=vec3(1.6,1.1,.55)*smoothstep(.8,.98,dot(n,normalize(vec3(-.7,.4,-.7))));
+      gl_FragColor=vec4(c,1.);}`,
+  })));
+  return s;
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(skylight(), 0.02).texture;
+scene.environmentIntensity = 0.5;
+
+const key = new THREE.DirectionalLight(0xffdfb6, 2.4);
+key.position.set(-4.4, 6.6, 6.2);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -5, right: 5, top: 4.6, bottom: -5.2, near: 1, far: 24 });
+key.shadow.normalBias = 0.03;
+key.shadow.bias = -0.0003;
+key.shadow.radius = 6;
+key.target.position.set(.3, -1.4, -1);
+scene.add(key, key.target);
+const rim = new THREE.DirectionalLight(0xffbf66, 3.6);
+rim.position.set(-6.5, 4.2, -6.2);
+rim.castShadow = true;                    // keeps the back light from shining through the body
+rim.shadow.mapSize.set(1024, 1024);
+Object.assign(rim.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 20 });
+rim.shadow.normalBias = 0.05;
+rim.target.position.set(.3, -1.4, -1);
+scene.add(rim, rim.target);
+const cool = new THREE.DirectionalLight(0x9fd0dc, 1.1);
+cool.position.set(6, 2.5, -3);
+scene.add(cool);
+
+// ---------------------------------------------------------------- undergrowth
+const GROUND = -3.95;
+const sway = { value: 0 };
+function undergrowth() {
+  const shape = new THREE.PlaneGeometry(1, 1, 2, 5);
+  const p = shape.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const t = p.getY(i) + .5, x = p.getX(i) * 2;
+    const w = Math.pow(Math.sin(Math.PI * Math.pow(t, .75)), .9) * .24 + .004;
+    p.setXYZ(i, x * w, t - t * t * .12, -t * t * .38 + Math.abs(x) * w * .55);
+  }
+  shape.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ roughness: .55, side: THREE.DoubleSide, envMapIntensity: .55 });
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.time = sway;
+    s.vertexShader = 'uniform float time;varying float along;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      along=position.y;
+      // Plants duck when they stand between the viewer and the dragon
+      vec2 mid=vec2(.5,-.9);float far=distance(cameraPosition.xz,mid);
+      transformed*=max(smoothstep(far-5.2,far-2.2,distance(cameraPosition.xz,instanceMatrix[3].xz)),step(length(instanceMatrix[1].xyz),.32));
+      float ph=instanceMatrix[3].x*1.7+instanceMatrix[3].z*2.1;
+      transformed.z+=sin(time*1.1+ph)*.035*along;transformed.x+=sin(time*.8+ph*1.3)*.025*along;`);
+    s.fragmentShader = 'varying float along;\n' + s.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb*=mix(.22,1.2,smoothstep(.0,.9,along));');
+  };
+  const plants = 760, per = 9, blades = 7600;
+  const mesh = new THREE.InstancedMesh(shape, mat, plants * per + blades);
+  const m = new THREE.Matrix4(), e = new THREE.Euler(0, 0, 0, 'YXZ'), q = new THREE.Quaternion(), col = new THREE.Color();
+  const tones = ['#28523f', '#356644', '#1f4a42', '#4d7343', '#25564c', '#71884a'];
+  let n = 0;
+  for (let i = 0; i < plants; i++) {
+    const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 1.15) * 8, r = 4.1 + .35 * Math.sin(a * 3 + 1) + d;
+    const x = .5 + Math.sin(a) * r, z = -.9 + Math.cos(a) * r, big = between(.34, .62) * (1 + d * .10);
+    // Low at the edge of the glade, heaped into bushes further out
+    const lift = Math.pow(rnd(), .8) * THREE.MathUtils.smoothstep(d, .7, 3.4) * (1.1 + .75 * Math.sin(a * 5 + 1.2));
+    const tone = tones[Math.floor(rnd() * tones.length)], spin = rnd() * 6.28;
+    for (let j = 0; j < per; j++) {
+      e.set(between(.5, 1.7), spin + j / per * Math.PI * 2 + between(-.2, .2), 0);
+      const s = Math.max(.34, big * between(.7, 1.1));
+      m.compose(new THREE.Vector3(x, GROUND - .12 + lift, z), q.setFromEuler(e), new THREE.Vector3(s, s, s));
+      mesh.setMatrixAt(n, m);
+      mesh.setColorAt(n++, col.set(tone).multiplyScalar(between(.7, 1.15)));
+    }
+  }
+  // Short grass in tufts across the moss
+  const grass = ['#5d7a34', '#6f8a3c', '#48682f', '#86984a'];
+  let tx = 0, tz = 0, tuft = 0;
+  while (n < plants * per + blades) {
+    if (!tuft--) { const a = rnd() * 6.28, r = Math.sqrt(rnd()) * 6.4; tx = .5 + Math.sin(a) * r; tz = -.9 + Math.cos(a) * r; tuft = Math.floor(between(6, 20)); }
+    e.set(between(-.1, .75), rnd() * 6.28, 0);
+    const px = tx + between(-.13, .13), pz = tz + between(-.13, .13);
+    // Keep the leaf of the tail and the front claws clear
+    const s = between(.10, .27) * (Math.hypot(px - 1.75, pz - 1.35) < 1.25 || Math.hypot(px, (pz - .35) * 1.6) < 1.1 ? .25 : 1);
+    m.compose(new THREE.Vector3(px, GROUND - .02, pz), q.setFromEuler(e), new THREE.Vector3(s * .45, s, s));
+    mesh.setMatrixAt(n, m);
+    mesh.setColorAt(n++, col.set(grass[Math.floor(rnd() * 4)]).multiplyScalar(between(.6, 1.05)));
+  }
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  // The moss glade, painted
+  const S = 1024, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2a4526'; g.fillRect(0, 0, S, S);
+  const moss = ['#36562a', '#4b6d30', '#5f8038', '#74903f', '#27421f', '#5a4a30', '#8a9a4a'];
+  for (let i = 0; i < 9000; i++) {
+    const a = rnd() * 6.28, d = Math.pow(rnd(), .6) * S * .5, k = 1 - d / (S * .5);
+    g.globalAlpha = between(.08, .34);
+    g.fillStyle = moss[Math.floor(rnd() * moss.length)];
+    g.beginPath(); g.ellipse(S / 2 + Math.cos(a) * d, S / 2 + Math.sin(a) * d, between(2, 26) * (.3 + k), between(2, 12) * (.3 + k), rnd() * 3, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+  const dark = g.createRadialGradient(S / 2, S / 2, S * .20, S / 2, S / 2, S * .5);
+  dark.addColorStop(0, 'rgba(11,26,24,0)'); dark.addColorStop(.55, 'rgba(9,28,22,.8)'); dark.addColorStop(1, 'rgba(11,26,24,1)');
+  g.fillStyle = dark; g.fillRect(0, 0, S, S);
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const glade = new THREE.Mesh(new THREE.CircleGeometry(10, 64), new THREE.MeshLambertMaterial({ map }));
+  glade.rotation.x = -Math.PI / 2;
+  glade.position.set(.5, GROUND, -.9);
+  glade.receiveShadow = true;
+  scene.add(glade);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(12.5, 64), new THREE.MeshBasicMaterial({ color: 0x030a05, toneMapped: false }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = GROUND - .05;
+  scene.add(ground);
+}
+undergrowth();
+
+// Fireflies
+const flies = (() => {
+  const n = 70, pos = new Float32Array(n * 3), rand = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * 6.28, r = between(3.4, 8);
+    pos.set([Math.sin(a) * r, between(-3.3, 2.4), Math.cos(a) * r], i * 3);
+    rand.set([rnd(), rnd(), rnd()], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('rand', new THREE.BufferAttribute(rand, 3));
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { time: sway, px: { value: 1 } },
+    vertexShader: `attribute vec3 rand;uniform float time,px;varying float a;void main(){vec3 p=position;float t=time*(.25+.3*rand.x)+rand.y*40.;
+      p+=vec3(sin(t)*.35,sin(t*1.3+rand.z*9.)*.22,cos(t*.9)*.35);a=.25+.75*pow(.5+.5*sin(t*2.2+rand.z*20.),2.);
+      vec4 v=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=px*(.14+.18*rand.x)/-v.z;}`,
+    fragmentShader: 'varying float a;void main(){float d=length(gl_PointCoord-.5)*2.;float g=pow(max(1.-d,0.),2.6)*.75+smoothstep(.20,.08,d);gl_FragColor=vec4(vec3(1.,.80,.38)*g*a,g*a);}',
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  scene.add(pts);
+  return mat;
+})();
+
+// ---------------------------------------------------------------- the dragon
+const rig = {};
+const LID_OPEN = THREE.MathUtils.degToRad(-114);
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+async function load() {
+  try { return await loader.loadAsync('./models/dragon.glb'); }
+  catch (e) { console.warn('Compressed model unavailable, using the plain one.', e); return loader.loadAsync('./models/dragon-uncompressed.glb'); }
+}
+load().then(async ({ scene: dragon }) => {
+  dragon.traverse((o) => {
+    if (/^Tail_/.test(o.name)) o.userData.rest = 2 * Math.atan2(o.quaternion.y, o.quaternion.w);
+    if (o.isBone || /^(Eye|Lid|Glint)_[LR]$/.test(o.name)) rig[o.name] = o;
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    o.material.fog = false;
+    if (o.material.name === 'eye') o.material.envMapIntensity = .55;
+    o.castShadow = !/Glint|Eyeball/.test(o.name);
+    o.receiveShadow = !/Glint/.test(o.name);
+    for (const k of ['map', 'normalMap']) if (o.material[k]) o.material[k].anisotropy = 8;
+  });
+  scene.add(dragon);
+  await renderer.compileAsync(scene, camera);
+  msg.remove();
+  document.body.dataset.ready = '1';
+}).catch((e) => { msg.textContent = 'The model could not be loaded. Serve this folder over http instead of opening the file directly.'; console.error(e); });
+
+// ---------------------------------------------------------------- behaviour
+const pointer = new THREE.Vector2(), aim = new THREE.Vector3(), headAt = new THREE.Vector3(0, .1, .3);
+let lastMove = -99, now = 0, follow = true, blinkAt = 2.5, blink = -1, joy = -9;
+const gaze = { yaw: 0, pitch: 0 };
+addEventListener('pointermove', (e) => { pointer.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2); lastMove = now; }, { passive: true });
+let down = null;
+canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', (e) => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) { joy = now; blink = now; } });
+canvas.addEventListener('keydown', (e) => {
+  const turn = { ArrowLeft: -.15, ArrowRight: .15 }[e.key];
+  if (turn) { camera.position.sub(controls.target).applyAxisAngle(camera.up, turn).add(controls.target); e.preventDefault(); }
+  if (e.key === ' ' || e.key === 'Enter') { joy = now; blink = now; e.preventDefault(); }
+});
+
+function animate(t, dt) {
+  if (!rig.Head) return;
+  // Where to look: at the pointer, floating between the dragon and the viewer
+  let yaw = 0, pitch = 0;
+  if (follow) {
+    const active = now - lastMove < 6;
+    aim.set(active ? pointer.x : 0, active ? pointer.y : .1, .5).unproject(camera).sub(camera.position).normalize()
+      .multiplyScalar(camera.position.distanceTo(headAt) * .62).add(camera.position).sub(headAt);
+    yaw = Math.atan2(aim.x, aim.z);
+    pitch = -Math.atan2(aim.y, Math.hypot(aim.x, aim.z));
+    const front = THREE.MathUtils.smoothstep(2.5 - Math.abs(yaw), 0, .9);   // gives up when you go behind
+    yaw = THREE.MathUtils.clamp(yaw, -.85, .85) * front;
+    pitch = THREE.MathUtils.clamp(pitch, -.5, .5) * front;
+    if (!active) { yaw *= .35; pitch *= .35; }
+  }
+  const k = 1 - Math.exp(-dt * 4.5);
+  gaze.yaw += (yaw - gaze.yaw) * k;
+  gaze.pitch += (pitch - gaze.pitch) * k;
+  const life = calm ? 0 : 1, breathe = Math.sin(t * 1.5) * life, j = Math.max(0, 1 - (now - joy) / 1.6);
+  const tilt = Math.sin(t * .37) * .03 * life + Math.sin(j * Math.PI) * .13;
+  rig.Head.rotation.set(gaze.pitch * .5 + breathe * .008, gaze.yaw * .42, tilt);
+  rig.Neck.rotation.set(gaze.pitch * .12 - breathe * .010, gaze.yaw * .16, 0);
+  rig.Neck.scale.setScalar(1 + breathe * .006);
+  const lift = Math.sin(j * Math.PI * 5) * .22 * j + Math.pow(Math.max(0, Math.sin(t * .9)), 24) * Math.sin(t * 17) * .10 * life;
+  rig.Ear_L.rotation.set(0, -.05 * breathe + lift, lift * .7);
+  rig.Ear_R.rotation.set(0, .05 * breathe - lift, -lift * .7);
+  // Wings settle with each breath and flutter when tapped; the tail sways along the ground
+  const flap = Math.sin(j * Math.PI * 6) * .30 * j, rest = breathe * .022 + Math.sin(t * .43) * .02 * life;
+  rig.Wing_L.rotation.set(0, -flap * .35, rest + flap);
+  rig.Wing_R.rotation.set(0, flap * .35, -rest - flap);
+  rig.Hand_L.rotation.set(0, -.05 * breathe - flap * .5, 0);
+  rig.Hand_R.rotation.set(0, .05 * breathe + flap * .5, 0);
+  for (let i = 3; i <= 10; i++) rig['Tail_' + i].rotation.y = rig['Tail_' + i].userData.rest + Math.sin(t * .7 - i * .45) * .004 * i * life + Math.sin(j * Math.PI * 4 - i * .4) * .03 * j;
+  for (const s of ['L', 'R']) rig['Eye_' + s].rotation.set(THREE.MathUtils.clamp(gaze.pitch * .5, -.2, .2), THREE.MathUtils.clamp(gaze.yaw * .5, -.24, .24) + (s === 'L' ? -.03 : .03), 0);
+  if (!calm && t > blinkAt) { blink = now; blinkAt = t + 2.2 + Math.random() * 4.5; }
+  const b = (now - blink) / .28;
+  const shut = blink > 0 && b < 1 ? Math.sin(Math.PI * Math.max(b, 0)) ** .7 : 0;
+  const squint = Math.sin(j * Math.PI) * .22;
+  for (const s of ['L', 'R']) rig['Glint_' + s].visible = shut < .45;
+  for (const s of ['L', 'R']) rig['Lid_' + s].rotation.x = LID_OPEN * (1 - Math.max(shut * .98, squint)) + gaze.pitch * .25;
+}
+
+// ---------------------------------------------------------------- camera
+let glide = null;
+const TILT = { s: Math.sin(.16), c: Math.cos(.16) };
+function place(yaw = HOME) {
+  const portrait = Math.min(1, camera.aspect / .75);
+  controls.target.set(.06, -1.28, -.93);
+  const d = Math.min(24 / portrait, 38);
+  return new THREE.Vector3(Math.sin(yaw) * d * TILT.c, TILT.s * d, Math.cos(yaw) * d * TILT.c).add(controls.target);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  flies.uniforms.px.value = renderer.domElement.height * 2;
+}
+resize();
+camera.position.copy(place());
+let lastW = innerWidth;
+addEventListener('resize', () => { resize(); if (innerWidth !== lastW) { lastW = innerWidth; const o = camera.position.clone().sub(controls.target); camera.position.copy(place(Math.atan2(o.x, o.z))); } });
+const spin = document.getElementById('spin'), look = document.getElementById('look');
+spin.onclick = () => { controls.autoRotate = !controls.autoRotate; spin.ariaPressed = String(controls.autoRotate); };
+look.onclick = () => { follow = !follow; look.ariaPressed = String(follow); };
+document.getElementById('home').onclick = () => { controls.autoRotate = false; spin.ariaPressed = 'false'; glide = { to: place(), t: 0, from: camera.position.clone().sub(controls.target) }; };
+controls.addEventListener('start', () => { glide = null; });
+
+const timer = new THREE.Timer();
+function step(dt) {
+  now += dt;
+  sway.value = calm ? 0 : now;
+  if (glide) {
+    glide.t = Math.min(1, glide.t + dt / .9);
+    const e = 1 - (1 - glide.t) ** 3, a = new THREE.Spherical().setFromVector3(glide.from), b = new THREE.Spherical().setFromVector3(glide.to.clone().sub(controls.target));
+    const dT = Math.atan2(Math.sin(b.theta - a.theta), Math.cos(b.theta - a.theta));
+    camera.position.setFromSphericalCoords(a.radius + (b.radius - a.radius) * e, a.phi + (b.phi - a.phi) * e, a.theta + dT * e).add(controls.target);
+    if (glide.t === 1) glide = null;
+  }
+  controls.update(dt);
+  scene.fog.near = camera.position.distanceTo(controls.target) + 3;
+  scene.fog.far = scene.fog.near + 25;
+  animate(now, dt);
+  renderer.render(scene, camera);
+}
+renderer.setAnimationLoop(() => { timer.update(); step(Math.min(timer.getDelta(), .05)); });
+window.viewer = { THREE, scene, camera, controls, renderer, rig, step, backdrop };
+</script>
+</body>
+</html>
