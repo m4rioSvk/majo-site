@@ -36,7 +36,7 @@ def merge(parts):
     return out
 
 
-body = S.body(step=.0112, keep=.16 if A.draft else .22)
+body = S.body(step=.0125 if A.draft else .0112, keep=1 if A.draft else .22)
 say('body', len(body['F']))
 skin = K.Skin(body)
 say('scales', skin.sc.n)
@@ -64,7 +64,7 @@ def relief(p, a, kind, paint=False):
 
 
 # ---------------------------------------------------------------- occlusion
-def occlusion(V, N, rays=160):
+def occlusion(V, N, rays=48 if A.draft else 160):
     full = [M['V'][:], M['V'] * [-1, 1, 1]]
     F1 = M['F'][:nskin]
     ev, ef, _, _ = S.eyeball()
@@ -106,6 +106,13 @@ for _ in range(3):
     h = .4 * h + .6 * (_g @ h) / _d
 W = M['V'] + M['N'] * (h - .004)[:, None] * (M['kind'] == S.BODY)[:, None]
 W[M['V'][:, 0] == 0, 0] = 0
+if A.draft:      # no normal map: let the vertices carry the full relief
+    W = M['V'] + M['N'] * relief(M['V'], M['a'], M['kind'])[:, None]
+    W[M['V'][:, 0] == 0, 0] = 0
+    _n = np.array(trimesh.Trimesh(W, M['F'], process=False).vertex_normals)
+    _b = M['kind'] == S.BODY
+    _n[M['V'][:, 0] == 0, 0] = 0
+    M['N'][_b] = norm(_n)[_b]
 isb = M['kind'] == S.BODY
 
 
@@ -393,7 +400,7 @@ def disc(c, r, squash=1., n=24):
     return p, F, np.tile(c, (len(p), 1))
 
 
-gl = [disc((-.19, -1, .25), .088), disc((.20, -1, -.23), .035)]
+gl = [disc((.19, -1, .23), .070, .85), disc((-.17, -1, .27), .030)]
 gv, gf, k = [], [], 0
 for p, F, _ in gl:
     gv.append(p)
@@ -408,7 +415,7 @@ for side, sg in (('L', 1), ('R', -1)):
     e = yy(S.EYE * X) - yy(BONES['Head'])
     a = S.EYE_YAW * sg / 2
     sock = node('Socket_' + side, bone['Head'], translation=e.tolist(), rotation=[0, float(np.sin(a)), 0, float(np.cos(a))])
-    v = -sg * .045         # eyes converge a little
+    v = -sg * .015         # eyes converge a little
     # Meshes hang under plain pivots: quantizing the geometry moves mesh nodes, not pivots
     ep = node('Eye_' + side, sock, rotation=[0, float(np.sin(v)), 0, float(np.cos(v))])
     node('Eyeball_' + side, ep, mesh=eye)
@@ -418,7 +425,7 @@ for side, sg in (('L', 1), ('R', -1)):
     Rz = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
     lv, ln = (M['V'][q] - S.EYE) @ Rz.T, M['N'][q] @ Rz.T
     lm = add_mesh('Lid_' + side, lv * X, ln * X, uv[u], f if sg > 0 else f[:, ::-1], 0, None, vcol[q] if A.draft else None)
-    an = -np.radians(104) / 2
+    an = -np.radians(114) / 2
     lp = node('Lid_' + side, sock, rotation=[float(np.sin(an)), 0, 0, float(np.cos(an))])
     node('Eyelid_' + side, lp, mesh=lm)
 

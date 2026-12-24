@@ -78,17 +78,24 @@ def plates(p, n):
     return side, np.floor(s), s - np.floor(s)
 
 
+def crown_mask(p):
+    """1 on the forehead, the crown and down the bridge of the nose, where scales are overlapping shields."""
+    x = np.abs(p[:, 0])
+    eye = np.linalg.norm(p - S.EYE, axis=1) - S.EYE_R
+    brow = smoothstep(.40, .56, p[:, 2] - .10 * smoothstep(.75, .95, x))
+    bridge = smoothstep(.27, .15, x) * smoothstep(-.52, -.36, p[:, 2]) * (p[:, 1] < 0)
+    return np.maximum(brow, bridge) * smoothstep(.10, .20, eye)
+
+
 def scale_size(p):
     """Spacing between scales."""
+    x = np.abs(p[:, 0])
     eye = np.linalg.norm(p - S.EYE, axis=1) - S.EYE_R
     up = smoothstep(.1, .75, p[:, 2])
-    s = .125 + .055 * up
-    s = s + .015 * smoothstep(.3, .0, p[:, 0]) * smoothstep(-.35, .2, p[:, 2])
-    muz = smoothstep(-.64, -.94, p[:, 1])
-    s = s * (1 - muz) + .062 * muz
-    s = np.minimum(s, .052 + .30 * np.maximum(eye, 0) ** 1.15)
-    lip = np.abs(p[:, 2] - S.mouth_z(p)) + 10 * (p[:, 1] > S.MOUTH_END)
-    s = np.minimum(s, .05 + .32 * lip)
+    s = .105 + .07 * up
+    s = np.where(p[:, 1] < .2, np.maximum(s, .15 * smoothstep(.30, .12, x) * smoothstep(-.35, -.05, p[:, 2])), s)
+    s = np.minimum(s, .08 + .10 * smoothstep(-.55, -.15, p[:, 2]) + .10 * smoothstep(-.7, -.4, p[:, 1]))
+    s = np.minimum(s, .050 + .34 * np.maximum(eye, 0) ** 1.1)
     h = head_mask(p)
     d = np.hypot(p[:, 0] - .95, p[:, 2] + 2.1)
     b = np.interp(p[:, 2], [-2.6, -2.0, -1.3, -.7], [.21, .185, .150, .125]) + .03 * smoothstep(.6, .1, d)
@@ -130,6 +137,8 @@ class Scales:
         nrm = S.grad(S.sdf, s)
         flow = np.where((s[:, 2] < -1.9)[:, None], np.array([.25, .30, -1.]), np.array([.12, .25, -1.]))
         flow = np.where((S.GROUND < s[:, 2])[:, None] & (s[:, 1] > 1.1)[:, None], np.array([.45, .9, -.7]), flow)
+        crown = (s[:, 2] > -.55) & (s[:, 1] < .9) & (head_mask(s) > .9)
+        flow = np.where(crown[:, None], np.array([.0, .6, 1.]), flow)
         flow = norm(flow - nrm * np.sum(flow * nrm, 1, keepdims=True))
         self.n = len(s)
         id_ = np.arange(len(s))
@@ -180,7 +189,7 @@ def evaluate(p, idx, s, f, nr, r, ids):
             w = abs(dx * wx + dy * wy + dz * wz) / R
             # Shield outline: straight sides that round into a blunt point
             if u > 0:
-                ed = 1. - (abs(u / 1.12) ** 1.75 + abs(w / 1.0) ** 1.9) ** (1 / 1.8)
+                ed = 1. - (abs(u / 1.18) ** 1.45 + abs(w / 1.0) ** 1.9) ** (1 / 1.8)
             else:
                 ed = min(1. - w, (u + 1.9) * .6)
             if ed > 0 and u > best:
@@ -201,7 +210,7 @@ def mix(a, b, t):
 
 
 CREAM, PINK, BLUE, LILAC, MINT = (srgb(h) for h in ('#efdcc4', '#e6c4b3', '#c6d6dd', '#d3c6d3', '#d3ddd0'))
-SKIN, LINE, MAUVE, DARK = (srgb(h) for h in ('#dfc7b3', '#8a6250', '#b08f8a', '#2e1712'))
+SKIN, LINE, MAUVE, DARK = (srgb(h) for h in ('#e4d3c4', '#8a6250', '#b08f8a', '#2e1712'))
 PLATE, HORN_A, HORN_B, TIP = (srgb(h) for h in ('#ecd2ae', '#c09f88', '#dfc9b1', '#f8ecda'))
 PEACH, PEACH_D = srgb('#e7a88a'), srgb('#c47a66')
 
@@ -222,14 +231,20 @@ class Skin:
         zm = p[:, 2] - S.mouth_z(p)
         mf = S.mouth_fade(p)
         nose = np.linalg.norm(p - S.NOSTRIL, axis=1)
-        a = smoothstep(.035, .085, op)
-        a = a * (1 - mf * smoothstep(.10, .025, np.abs(zm)) * .92)
-        a = a * (1 - .85 * smoothstep(-1.02, -1.15, p[:, 1]))
-        a = a * smoothstep(.07, .16, nose)
-        # Chin and throat stay soft
-        soft = smoothstep(.55, .12, np.linalg.norm((p - [.50, -.62, -.62]) / [.9, 1.1, .8], axis=1))
-        a = a * (1 - .55 * soft)
-        a = a * (1 - .72 * smoothstep(-.80, -.95, p[:, 2]) * smoothstep(.0, -.3, p[:, 1]))
+        x = p[:, 0]
+        eye = np.linalg.norm(p - S.EYE, axis=1) - S.EYE_R
+        crown = crown_mask(p)
+        # A band of raised pebbles sweeps from under the eye to the cheek spikes
+        below = smoothstep(.02, -.10, p[:, 2]) * smoothstep(.45, .62, x)
+        band = np.exp(-((eye - .19) / .10) ** 2) * below
+        back = smoothstep(-.42, -.10, p[:, 1])
+        brow = np.exp(-((eye - .10) / .06) ** 2) * smoothstep(.15, .30, p[:, 2])
+        muzzle = .5 * smoothstep(-.78, -.55, p[:, 2]) * smoothstep(-.6, -.8, p[:, 1])
+        a = np.maximum.reduce([crown, .95 * band, .85 * back, .7 * brow, muzzle, np.full(len(p), .30)])
+        a = a * smoothstep(.045, .10, op) * smoothstep(.03, .10, eye + 9 * (S.eye_front(p) < 0))
+        a = a * (1 - mf * smoothstep(.12, .03, np.abs(zm)))
+        a = a * (1 - .9 * smoothstep(-1.06, -1.18, p[:, 1])) * smoothstep(.09, .17, nose)
+        a = a * (1 - .75 * smoothstep(-.68, -.85, p[:, 2]) * smoothstep(.0, -.3, p[:, 1]))
         return op, zm, mf, nose, a
 
     def body(self, p, paint=False):
@@ -244,6 +259,12 @@ class Skin:
         cob = smoothstep(0, 1, e[:, 1] / gw)
         dome = smoothstep(0, size * .5, e[:, 1])
         hc = (cob * .40 + dome * .60) * np.clip(size * .078, .003, .014) * amt
+        # Shields on the forehead and nose bridge
+        cr = crown_mask(q)
+        srim = smoothstep(0, .016, e[:, 3])
+        lift = np.clip((e[:, 4] + 1.2) / 2.3, 0, 1)
+        hs = (srim * .35 + srim * lift * .9) * size * .085 * amt
+        hc = hc * (1 - cr) + hs * cr
         # Overlapping scales of the neck and body
         rim = smoothstep(0, .013, e[:, 3])
         ht = (rim * .5 + rim * np.clip((e[:, 4] + 1.2) / 2.3, 0, 1) * .85) * size * .135
@@ -263,10 +284,15 @@ class Skin:
         # Head paint
         tc = self.tint[e[:, 0].astype(int)]
         base = mix(SKIN, PINK, n1 * .7)
-        ch = mix(base, tc, .66 * amt + .1)
+        ch = mix(base, tc, .80 * amt + .1)
         ch = ch * (1 + .13 * (dome - .55) * amt)[:, None]
         line = 1 - smoothstep(.0022, .0115 * np.clip(size / .11, .55, 1.25), e[:, 1])
-        ch = mix(ch, LINE, line * amt * (.36 + .26 * n2))
+        ch = mix(ch, LINE, line * amt * (.34 + .26 * n2))
+        ts = self.tint[e[:, 2].astype(int)] * (.90 + .17 * lift)[:, None]
+        cs = mix(base, ts, .95 * amt)
+        cs = mix(cs, CREAM * 1.06, smoothstep(.040, .016, e[:, 3]) * .5 * amt)
+        cs = mix(cs, LINE, (1 - smoothstep(.003, .013, e[:, 3])) * .85 * amt)
+        ch = mix(ch, cs, cr)
         # Neck and body paint
         tt = self.tint[e[:, 2].astype(int)]
         cn = tt * (.80 + .24 * np.clip((e[:, 4] + .9) / 1.9, 0, 1))[:, None]
@@ -288,13 +314,17 @@ class Skin:
         c = mix(c, c * [.80, 1.0, 1.13], smoothstep(.52, .75, fbm(q, 1.7, 77, 3)) * .42)
         # Warm shade around the eyes, under the jaw and at the back of the cheeks
         eye = np.linalg.norm(q - S.EYE, axis=1) - S.EYE_R
-        c = mix(c, c * MAUVE * 1.35, smoothstep(.26, .04, eye) * .45)
-        c = mix(c, c * [1.02, .84, .78], smoothstep(-.9, -1.18, q[:, 1]) * .55)
+        c = mix(c, c * MAUVE * 1.35, smoothstep(.26, .04, eye) * (.40 + .30 * smoothstep(.55, .30, q[:, 0])))
+        c = mix(c, c * [1.0, .88, .84], smoothstep(-.95, -1.2, q[:, 1]) * .45)
         c = mix(c, c * [.92, .74, .68], smoothstep(-.42, -.95, q[:, 2]) * smoothstep(-1.35, -.95, q[:, 2]) * smoothstep(-.7, .1, q[:, 1]) * .5)
         # Lids, mouth and nostrils
-        c = mix(c, srgb('#9a6f63'), smoothstep(.075, .022, op) * .55)
-        top = smoothstep(-.1, .35, (q[:, 2] - S.EYE[2]) / S.EYE_R)
-        c = mix(c, DARK, smoothstep(.016 + .020 * top, .004 + .010 * top, op) * (.70 + .28 * top))
+        top = smoothstep(-.05, .45, (q[:, 2] - S.EYE[2]) / S.EYE_R)
+        # Pale lid rim, a crease above it, then the dark lash line
+        ea, eb, ef = S.eye_local(q)
+        rimz = smoothstep(.020, .032, op) * smoothstep(.080, .060, op)
+        c = mix(c, CREAM * .93, rimz * .65)
+        c = mix(c, srgb('#7d5348'), np.exp(-((np.hypot(ea / .95, eb / .82) - 1) / .035) ** 2) * .6 * top * smoothstep(.80, .45, ea) * smoothstep(-.85, -.5, ea) * (ef > 0))
+        c = mix(c, DARK, smoothstep(.016 + .026 * top, .006 + .018 * top, op) * (.72 + .26 * top))
         c = mix(c, srgb('#8d5e50'), mf * smoothstep(.026, .008, np.abs(zm)))
         c = mix(c, DARK, mf * smoothstep(.012, .004, np.abs(zm)) * .75)
         k = q - S.NOSTRIL
@@ -406,22 +436,22 @@ def iris(n=1024):
     x, y = (x + .5) / n * 2 - 1, (y + .5) / n * 2 - 1
     r = np.hypot(x, y) * 1.25          # angle from the centre of the gaze
     th = np.arctan2(y, x)
-    R = .62
+    R = .655
     k = r / R
     ring = np.stack([np.cos(th) * 14, np.sin(th) * 14, k * 1.4], -1).reshape(-1, 3)
     fib = fbm(ring, 1., 40, 4).reshape(n, n)
     fine = fbm(ring * [3, 3, 1], 1., 60, 3).reshape(n, n)
-    gold, amber, brown, pale = (srgb(h) for h in ('#eda22a', '#b8620f', '#3a1806', '#ffd673'))
+    gold, amber, brown, pale = (srgb(h) for h in ('#eba528', '#a85a10', '#2e1205', '#ffdc7a'))
     c = mix(amber, gold, smoothstep(.35, .72, k + (fib - .5) * .35))
     c = mix(c, pale, smoothstep(.56, .72, fine) * smoothstep(.5, .8, k) * .75)
     c = c * (.62 + .76 * fib)[..., None]
-    c = mix(c, gold * 1.15, smoothstep(.1, -.8, -y) * smoothstep(.95, .7, k) * .45)     # light pools at the bottom
-    c = mix(c, brown, smoothstep(.76, .98, k + (fib - .5) * .10) * .94)
+    c = mix(c, gold * 1.15, smoothstep(-.05, .42, y) * smoothstep(.97, .75, k) * .65)     # light pools at the bottom
+    c = mix(c, brown, smoothstep(.72, .93, k + (fib - .5) * .10) * .97)
     c = mix(c, brown, smoothstep(.62, .50, k + (fib - .5) * .10) * .8)
     c = mix(c, srgb('#0b0a10') * np.ones(3), smoothstep(.535, .505, k))
     blue = smoothstep(.50, .1, k) * smoothstep(.15, -.35, y / R)
-    c = mix(c, srgb('#33507c'), blue * .55)
-    white = mix(srgb('#efe6da'), srgb('#c79f8c'), smoothstep(.75, 1.2, r))
+    c = mix(c, srgb('#4a6a96'), blue * .7)
+    white = mix(srgb('#d9c8b8'), srgb('#8f6552'), smoothstep(.66, .92, r))
     c = mix(c, white, smoothstep(.985, 1.03, k))
-    c = c * (1 - .45 * smoothstep(-.25, -.62, y) * smoothstep(1.3, .8, k))[..., None]    # lash shadow
+    c = c * (1 - .80 * smoothstep(.10, -.42, y) * smoothstep(1.35, .9, k))[..., None]    # lash shadow
     return c

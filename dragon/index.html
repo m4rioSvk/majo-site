@@ -42,13 +42,13 @@ renderer.shadowMap.enabled = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x12262a);
-scene.fog = new THREE.Fog(0x12282b, 9, 24);
-const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 80);
+scene.fog = new THREE.Fog(0x12282b, 13, 36);
+const camera = new THREE.PerspectiveCamera(20, 1, 0.5, 120);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.enablePan = false;
-controls.minDistance = 3.2;
-controls.maxDistance = 15;
+controls.minDistance = 4.6;
+controls.maxDistance = 21;
 controls.minPolarAngle = 0.75;
 controls.maxPolarAngle = 1.72;
 controls.autoRotateSpeed = 1.1;
@@ -110,9 +110,9 @@ function forest() {
     for (let i = 0; i < n * 3; i++) clump(rnd() * W, between(y0, y1), between(110, 240), 150);
     g.filter = `blur(${blur}px)`; g.drawImage(c, 0, 0); g.filter = 'none';
   };
-  layer(15, 11, ['#3a656a', '#33595f', '#2b4c53'], ['#24484c', '#2f585a', '#3f6c66', '#55806f'], 46, 940, 1100);
+  layer(15, 11, ['#3a656a', '#33595f', '#2b4c53'], ['#24484c', '#2f585a', '#3f6c66', '#55806f'], 46, 1010, 1160);
   for (let i = 0; i < 5; i++) glow(i * W / 5 + 300, between(500, 800), 520, 'rgba(110,160,150,0.20)');
-  layer(9, 5, ['#4c5b4c', '#2c4040', '#1b2e31'], ['#142c2c', '#1e3d36', '#335541', '#587146', '#82904f'], 82, 1010, 1190);
+  layer(9, 5, ['#4c5b4c', '#2c4040', '#1b2e31'], ['#142c2c', '#1e3d36', '#335541', '#587146', '#82904f'], 82, 1080, 1230);
   // Late sun through the canopy, behind the dragon's right shoulder
   glow(SUN * W, 360, 900, 'rgba(255,226,150,0.55)');
   glow(SUN * W, 330, 380, 'rgba(255,240,190,0.65)');
@@ -124,25 +124,25 @@ function forest() {
     c.fillStyle = q; c.beginPath(); c.moveTo(0, 60); c.lineTo(w, 60); c.lineTo(a + w * 3, 1500); c.lineTo(a, 1500); c.fill();
   });
   g.globalCompositeOperation = 'source-over';
-  const floor = g.createLinearGradient(0, 1090, 0, 1325);
+  const floor = g.createLinearGradient(0, 1165, 0, 1262);
   floor.addColorStop(0, 'rgba(18,40,43,0)'); floor.addColorStop(1, 'rgba(18,40,43,1)');
   g.fillStyle = floor; g.fillRect(0, 1090, W, H);
   const t = new THREE.CanvasTexture(out);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping;
-  t.repeat.x = 3;
+  t.repeat.x = 5;
   t.anisotropy = 4;
   return t;
 }
 const HOME = THREE.MathUtils.degToRad(37);
 const SUN = 0.5;
 const backdrop = new THREE.Mesh(
-  new THREE.CylinderGeometry(20, 20, 20, 96, 1, true),
+  new THREE.CylinderGeometry(40, 40, 26, 96, 1, true),
   new THREE.MeshBasicMaterial({ map: forest(), side: THREE.BackSide, toneMapped: false, fog: false }),
 );
 backdrop.position.y = 0;
 // Turn the sun to the upper left of the picture view
-backdrop.rotation.y = HOME + 0.23;
+backdrop.rotation.y = HOME + Math.PI + 0.72;
 scene.add(backdrop);
 
 // ---------------------------------------------------------------- light
@@ -152,7 +152,7 @@ function skylight() {
     side: THREE.BackSide,
     vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
     fragmentShader: `varying vec3 d;void main(){vec3 n=normalize(d);
-      vec3 c=mix(vec3(.20,.13,.10),vec3(.42,.50,.52),smoothstep(-.6,.6,n.y));
+      vec3 c=mix(vec3(.20,.13,.10),vec3(.48,.50,.50),smoothstep(-.6,.6,n.y));
       c+=vec3(3.4,2.5,1.45)*smoothstep(.72,.97,dot(n,normalize(vec3(-.55,.62,.35))));
       c+=vec3(.75,.72,.72)*smoothstep(.55,.98,dot(n,normalize(vec3(.75,.35,.75))));
       c+=vec3(1.6,1.1,.55)*smoothstep(.8,.98,dot(n,normalize(vec3(-.7,.4,-.7))));
@@ -164,7 +164,7 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(skylight(), 0.02).texture;
 scene.environmentIntensity = 0.5;
 
-const key = new THREE.DirectionalLight(0xffdcae, 2.0);
+const key = new THREE.DirectionalLight(0xffdfb6, 2.4);
 key.position.set(-3.2, 6, 5.6);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
@@ -229,7 +229,7 @@ function undergrowth() {
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
   scene.add(mesh);
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(20, 48), new THREE.MeshBasicMaterial({ color: 0x0b1a18 }));
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 48), new THREE.MeshBasicMaterial({ color: 0x0b1a18, toneMapped: false }));
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = GROUND - .03;
   scene.add(ground);
@@ -251,7 +251,7 @@ const flies = (() => {
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { time: sway, px: { value: 1 } },
     vertexShader: `attribute vec3 rand;uniform float time,px;varying float a;void main(){vec3 p=position;float t=time*(.25+.3*rand.x)+rand.y*40.;
       p+=vec3(sin(t)*.35,sin(t*1.3+rand.z*9.)*.22,cos(t*.9)*.35);a=.25+.75*pow(.5+.5*sin(t*2.2+rand.z*20.),2.);
-      vec4 v=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=px*(.10+.13*rand.x)/-v.z;}`,
+      vec4 v=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=px*(.14+.18*rand.x)/-v.z;}`,
     fragmentShader: 'varying float a;void main(){float d=length(gl_PointCoord-.5)*2.;float g=pow(max(1.-d,0.),2.6)*.75+smoothstep(.20,.08,d);gl_FragColor=vec4(vec3(1.,.80,.38)*g*a,g*a);}',
   });
   const pts = new THREE.Points(geo, mat);
@@ -262,7 +262,7 @@ const flies = (() => {
 
 // ---------------------------------------------------------------- the dragon
 const rig = {};
-const LID_OPEN = THREE.MathUtils.degToRad(-104);
+const LID_OPEN = THREE.MathUtils.degToRad(-114);
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 async function load() {
   try { return await loader.loadAsync('./models/dragon.glb'); }
@@ -273,6 +273,7 @@ load().then(async ({ scene: dragon }) => {
     if (o.isBone || /^(Eye|Lid|Glint)_[LR]$/.test(o.name)) rig[o.name] = o;
     if (!o.isMesh) return;
     o.frustumCulled = false;
+    o.material.fog = false;
     if (o.material.name === 'eye') o.material.envMapIntensity = .55;
     o.castShadow = !/Glint|Eyeball/.test(o.name);
     o.receiveShadow = !/Glint/.test(o.name);
@@ -324,7 +325,7 @@ function animate(t, dt) {
   const lift = Math.sin(j * Math.PI * 5) * .22 * j + Math.pow(Math.max(0, Math.sin(t * .9)), 24) * Math.sin(t * 17) * .10 * life;
   rig.Ear_L.rotation.set(0, -.05 * breathe + lift, lift * .7);
   rig.Ear_R.rotation.set(0, .05 * breathe - lift, -lift * .7);
-  for (const s of ['L', 'R']) rig['Eye_' + s].rotation.set(THREE.MathUtils.clamp(gaze.pitch * .5, -.2, .2), THREE.MathUtils.clamp(gaze.yaw * .5, -.24, .24) + (s === 'L' ? -.09 : .09), 0);
+  for (const s of ['L', 'R']) rig['Eye_' + s].rotation.set(THREE.MathUtils.clamp(gaze.pitch * .5, -.2, .2), THREE.MathUtils.clamp(gaze.yaw * .5, -.24, .24) + (s === 'L' ? -.03 : .03), 0);
   if (!calm && t > blinkAt) { blink = now; blinkAt = t + 2.2 + Math.random() * 4.5; }
   const b = (now - blink) / .28;
   const shut = blink > 0 && b < 1 ? Math.sin(Math.PI * Math.max(b, 0)) ** .7 : 0;
@@ -338,7 +339,7 @@ let glide = null;
 function place(yaw = HOME) {
   const portrait = Math.min(1, camera.aspect / .75);
   controls.target.set(0.1, camera.aspect < .75 ? -.35 : -.19, 0);
-  const d = Math.min(9.4 / portrait, 14.5);
+  const d = Math.min(13.3 / portrait, 20.5);
   return new THREE.Vector3(Math.sin(yaw) * d, 0.02 * d, Math.cos(yaw) * d).add(controls.target);
 }
 function resize() {

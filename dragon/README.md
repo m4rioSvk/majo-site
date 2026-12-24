@@ -24,7 +24,7 @@ scene.add(dragon);
 const part = (name) => dragon.getObjectByName(name);
 part('Head').rotation.y = 0.3;                  // turn the head (also Neck, Ear_L, Ear_R)
 part('Eye_L').rotation.y = 0.2;                 // move an eye, best kept within 0.35
-part('Lid_L').rotation.x = 0;                   // closed; -1.8 is open
+part('Lid_L').rotation.x = 0;                   // closed; -2.0 is open
 ```
 
 The scene needs an environment map (`scene.environment`). `index.html` builds one without image files.
