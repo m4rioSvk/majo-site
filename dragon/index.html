@@ -42,15 +42,15 @@ renderer.shadowMap.enabled = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x12262a);
-scene.fog = new THREE.Fog(0x12282b, 13, 36);
-const camera = new THREE.PerspectiveCamera(20, 1, 0.5, 120);
+scene.fog = new THREE.Fog(0x12282b, 27, 52);
+const camera = new THREE.PerspectiveCamera(20, 1, 1, 120);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.enablePan = false;
-controls.minDistance = 4.6;
-controls.maxDistance = 21;
+controls.minDistance = 5;
+controls.maxDistance = 40;
 controls.minPolarAngle = 0.75;
-controls.maxPolarAngle = 1.72;
+controls.maxPolarAngle = 1.62;
 controls.autoRotateSpeed = 1.1;
 
 let seed = 11;
@@ -130,19 +130,19 @@ function forest() {
   const t = new THREE.CanvasTexture(out);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping;
-  t.repeat.x = 5;
+  t.repeat.x = 3;
   t.anisotropy = 4;
   return t;
 }
 const HOME = THREE.MathUtils.degToRad(37);
 const SUN = 0.5;
 const backdrop = new THREE.Mesh(
-  new THREE.CylinderGeometry(40, 40, 26, 96, 1, true),
+  new THREE.CylinderGeometry(44, 44, 46, 96, 1, true),
   new THREE.MeshBasicMaterial({ map: forest(), side: THREE.BackSide, toneMapped: false, fog: false }),
 );
-backdrop.position.y = 0;
+backdrop.position.y = -6;
 // Turn the sun to the upper left of the picture view
-backdrop.rotation.y = HOME + Math.PI + 0.72;
+backdrop.rotation.y = HOME + Math.PI + 0.72 + 0.36;
 scene.add(backdrop);
 
 // ---------------------------------------------------------------- light
@@ -165,23 +165,29 @@ scene.environment = pmrem.fromScene(skylight(), 0.02).texture;
 scene.environmentIntensity = 0.5;
 
 const key = new THREE.DirectionalLight(0xffdfb6, 2.4);
-key.position.set(-3.2, 6, 5.6);
+key.position.set(-4.4, 6.6, 6.2);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
-Object.assign(key.shadow.camera, { left: -3.4, right: 3.4, top: 3.4, bottom: -3.4, near: 1, far: 18 });
+Object.assign(key.shadow.camera, { left: -5, right: 5, top: 4.6, bottom: -5.2, near: 1, far: 24 });
 key.shadow.normalBias = 0.03;
 key.shadow.bias = -0.0003;
 key.shadow.radius = 6;
-scene.add(key);
+key.target.position.set(.3, -1.4, -1);
+scene.add(key, key.target);
 const rim = new THREE.DirectionalLight(0xffbf66, 3.6);
-rim.position.set(-6, 4.2, -4.5);
-scene.add(rim);
+rim.position.set(-6.5, 4.2, -6.2);
+rim.castShadow = true;                    // keeps the back light from shining through the body
+rim.shadow.mapSize.set(1024, 1024);
+Object.assign(rim.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 20 });
+rim.shadow.normalBias = 0.05;
+rim.target.position.set(.3, -1.4, -1);
+scene.add(rim, rim.target);
 const cool = new THREE.DirectionalLight(0x9fd0dc, 1.1);
 cool.position.set(6, 2.5, -3);
 scene.add(cool);
 
 // ---------------------------------------------------------------- undergrowth
-const GROUND = -2.95;
+const GROUND = -3.95;
 const sway = { value: 0 };
 function undergrowth() {
   const shape = new THREE.PlaneGeometry(1, 1, 2, 5);
@@ -198,40 +204,74 @@ function undergrowth() {
     s.vertexShader = 'uniform float time;varying float along;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       along=position.y;
       // Plants duck when they stand between the viewer and the dragon
-      float far=length(cameraPosition.xz);transformed*=max(smoothstep(far-3.4,far-1.5,distance(cameraPosition.xz,instanceMatrix[3].xz)),1.-smoothstep(1.9,2.5,length(instanceMatrix[3].xz)));
+      vec2 mid=vec2(.5,-.9);float far=distance(cameraPosition.xz,mid);
+      transformed*=max(smoothstep(far-5.2,far-2.2,distance(cameraPosition.xz,instanceMatrix[3].xz)),step(length(instanceMatrix[1].xyz),.32));
       float ph=instanceMatrix[3].x*1.7+instanceMatrix[3].z*2.1;
       transformed.z+=sin(time*1.1+ph)*.035*along;transformed.x+=sin(time*.8+ph*1.3)*.025*along;`);
     s.fragmentShader = 'varying float along;\n' + s.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb*=mix(.22,1.2,smoothstep(.0,.9,along));');
   };
-  const plants = 850, per = 9;
-  const mesh = new THREE.InstancedMesh(shape, mat, plants * per);
+  const plants = 760, per = 9, blades = 7600;
+  const mesh = new THREE.InstancedMesh(shape, mat, plants * per + blades);
   const m = new THREE.Matrix4(), e = new THREE.Euler(0, 0, 0, 'YXZ'), q = new THREE.Quaternion(), col = new THREE.Color();
-  const tones = ['#1d3f34', '#28503a', '#173a36', '#3d5f38', '#1c4540', '#5f7440'];
+  const tones = ['#28523f', '#356644', '#1f4a42', '#4d7343', '#25564c', '#71884a'];
   let n = 0;
   for (let i = 0; i < plants; i++) {
-    const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 1.25) * 7;
-    // Outline of the dragon where it meets the ground: longer at the back
-    const cx = Math.sin(a), cz = Math.cos(a);
-    const edge = 1 / Math.hypot(cx / 1.28, cz / (cz > 0 ? .95 : 3.3)) * 0.92;
-    const r = edge + d;
-    const x = cx * r, z = cz * r - .25, big = between(.30, .58) * (1 + d * .10);
-    // Low by the dragon, heaped into bushes further out
-    const lift = Math.pow(rnd(), .8) * THREE.MathUtils.smoothstep(d, .7, 3.2) * (1.0 + .75 * Math.sin(a * 5 + 1.2));
+    const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 1.15) * 8, r = 4.1 + .35 * Math.sin(a * 3 + 1) + d;
+    const x = .5 + Math.sin(a) * r, z = -.9 + Math.cos(a) * r, big = between(.34, .62) * (1 + d * .10);
+    // Low at the edge of the glade, heaped into bushes further out
+    const lift = Math.pow(rnd(), .8) * THREE.MathUtils.smoothstep(d, .7, 3.4) * (1.1 + .75 * Math.sin(a * 5 + 1.2));
     const tone = tones[Math.floor(rnd() * tones.length)], spin = rnd() * 6.28;
     for (let j = 0; j < per; j++) {
       e.set(between(.5, 1.7), spin + j / per * Math.PI * 2 + between(-.2, .2), 0);
-      const s = big * between(.7, 1.1);
+      const s = Math.max(.34, big * between(.7, 1.1));
       m.compose(new THREE.Vector3(x, GROUND - .12 + lift, z), q.setFromEuler(e), new THREE.Vector3(s, s, s));
       mesh.setMatrixAt(n, m);
       mesh.setColorAt(n++, col.set(tone).multiplyScalar(between(.7, 1.15)));
     }
   }
+  // Short grass in tufts across the moss
+  const grass = ['#5d7a34', '#6f8a3c', '#48682f', '#86984a'];
+  let tx = 0, tz = 0, tuft = 0;
+  while (n < plants * per + blades) {
+    if (!tuft--) { const a = rnd() * 6.28, r = Math.sqrt(rnd()) * 6.4; tx = .5 + Math.sin(a) * r; tz = -.9 + Math.cos(a) * r; tuft = Math.floor(between(6, 20)); }
+    e.set(between(-.1, .75), rnd() * 6.28, 0);
+    const px = tx + between(-.13, .13), pz = tz + between(-.13, .13);
+    // Keep the leaf of the tail and the front claws clear
+    const s = between(.10, .27) * (Math.hypot(px - 1.75, pz - 1.35) < 1.25 || Math.hypot(px, (pz - .35) * 1.6) < 1.1 ? .25 : 1);
+    m.compose(new THREE.Vector3(px, GROUND - .02, pz), q.setFromEuler(e), new THREE.Vector3(s * .45, s, s));
+    mesh.setMatrixAt(n, m);
+    mesh.setColorAt(n++, col.set(grass[Math.floor(rnd() * 4)]).multiplyScalar(between(.6, 1.05)));
+  }
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
   scene.add(mesh);
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 48), new THREE.MeshBasicMaterial({ color: 0x0b1a18, toneMapped: false }));
+  // The moss glade, painted
+  const S = 1024, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2a4526'; g.fillRect(0, 0, S, S);
+  const moss = ['#36562a', '#4b6d30', '#5f8038', '#74903f', '#27421f', '#5a4a30', '#8a9a4a'];
+  for (let i = 0; i < 9000; i++) {
+    const a = rnd() * 6.28, d = Math.pow(rnd(), .6) * S * .5, k = 1 - d / (S * .5);
+    g.globalAlpha = between(.08, .34);
+    g.fillStyle = moss[Math.floor(rnd() * moss.length)];
+    g.beginPath(); g.ellipse(S / 2 + Math.cos(a) * d, S / 2 + Math.sin(a) * d, between(2, 26) * (.3 + k), between(2, 12) * (.3 + k), rnd() * 3, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+  const dark = g.createRadialGradient(S / 2, S / 2, S * .20, S / 2, S / 2, S * .5);
+  dark.addColorStop(0, 'rgba(11,26,24,0)'); dark.addColorStop(.55, 'rgba(9,28,22,.8)'); dark.addColorStop(1, 'rgba(11,26,24,1)');
+  g.fillStyle = dark; g.fillRect(0, 0, S, S);
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const glade = new THREE.Mesh(new THREE.CircleGeometry(10, 64), new THREE.MeshLambertMaterial({ map }));
+  glade.rotation.x = -Math.PI / 2;
+  glade.position.set(.5, GROUND, -.9);
+  glade.receiveShadow = true;
+  scene.add(glade);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(12.5, 64), new THREE.MeshBasicMaterial({ color: 0x030a05, toneMapped: false }));
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = GROUND - .03;
+  ground.position.y = GROUND - .05;
   scene.add(ground);
 }
 undergrowth();
@@ -240,8 +280,8 @@ undergrowth();
 const flies = (() => {
   const n = 70, pos = new Float32Array(n * 3), rand = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const a = rnd() * 6.28, r = between(2.1, 6);
-    pos.set([Math.sin(a) * r, between(-2.6, 2.2), Math.cos(a) * r], i * 3);
+    const a = rnd() * 6.28, r = between(3.4, 8);
+    pos.set([Math.sin(a) * r, between(-3.3, 2.4), Math.cos(a) * r], i * 3);
     rand.set([rnd(), rnd(), rnd()], i * 3);
   }
   const geo = new THREE.BufferGeometry();
@@ -270,6 +310,7 @@ async function load() {
 }
 load().then(async ({ scene: dragon }) => {
   dragon.traverse((o) => {
+    if (/^Tail_/.test(o.name)) o.userData.rest = 2 * Math.atan2(o.quaternion.y, o.quaternion.w);
     if (o.isBone || /^(Eye|Lid|Glint)_[LR]$/.test(o.name)) rig[o.name] = o;
     if (!o.isMesh) return;
     o.frustumCulled = false;
@@ -325,6 +366,13 @@ function animate(t, dt) {
   const lift = Math.sin(j * Math.PI * 5) * .22 * j + Math.pow(Math.max(0, Math.sin(t * .9)), 24) * Math.sin(t * 17) * .10 * life;
   rig.Ear_L.rotation.set(0, -.05 * breathe + lift, lift * .7);
   rig.Ear_R.rotation.set(0, .05 * breathe - lift, -lift * .7);
+  // Wings settle with each breath and flutter when tapped; the tail sways along the ground
+  const flap = Math.sin(j * Math.PI * 6) * .30 * j, rest = breathe * .022 + Math.sin(t * .43) * .02 * life;
+  rig.Wing_L.rotation.set(0, -flap * .35, rest + flap);
+  rig.Wing_R.rotation.set(0, flap * .35, -rest - flap);
+  rig.Hand_L.rotation.set(0, -.05 * breathe - flap * .5, 0);
+  rig.Hand_R.rotation.set(0, .05 * breathe + flap * .5, 0);
+  for (let i = 3; i <= 10; i++) rig['Tail_' + i].rotation.y = rig['Tail_' + i].userData.rest + Math.sin(t * .7 - i * .45) * .004 * i * life + Math.sin(j * Math.PI * 4 - i * .4) * .03 * j;
   for (const s of ['L', 'R']) rig['Eye_' + s].rotation.set(THREE.MathUtils.clamp(gaze.pitch * .5, -.2, .2), THREE.MathUtils.clamp(gaze.yaw * .5, -.24, .24) + (s === 'L' ? -.03 : .03), 0);
   if (!calm && t > blinkAt) { blink = now; blinkAt = t + 2.2 + Math.random() * 4.5; }
   const b = (now - blink) / .28;
@@ -336,11 +384,12 @@ function animate(t, dt) {
 
 // ---------------------------------------------------------------- camera
 let glide = null;
+const TILT = { s: Math.sin(.16), c: Math.cos(.16) };
 function place(yaw = HOME) {
   const portrait = Math.min(1, camera.aspect / .75);
-  controls.target.set(0.1, camera.aspect < .75 ? -.35 : -.19, 0);
-  const d = Math.min(13.3 / portrait, 20.5);
-  return new THREE.Vector3(Math.sin(yaw) * d, 0.02 * d, Math.cos(yaw) * d).add(controls.target);
+  controls.target.set(.06, -1.28, -.93);
+  const d = Math.min(24 / portrait, 38);
+  return new THREE.Vector3(Math.sin(yaw) * d * TILT.c, TILT.s * d, Math.cos(yaw) * d * TILT.c).add(controls.target);
 }
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
@@ -370,6 +419,8 @@ function step(dt) {
     if (glide.t === 1) glide = null;
   }
   controls.update(dt);
+  scene.fog.near = camera.position.distanceTo(controls.target) + 3;
+  scene.fog.far = scene.fog.near + 25;
   animate(now, dt);
   renderer.render(scene, camera);
 }

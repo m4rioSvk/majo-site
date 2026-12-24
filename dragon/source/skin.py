@@ -57,11 +57,12 @@ def dart(P, R, order):
 def head_mask(p):
     """1 on the head (cobbled scales), 0 on neck and body (overlapping scales)."""
     s = (p[:, 2] + .62) + .55 * (.35 - p[:, 1])
-    return smoothstep(-.16, .14, s)
+    wing = smoothstep(.98, 1.10, np.abs(p[:, 0])) * smoothstep(.45, .65, p[:, 1])
+    return smoothstep(-.16, .14, s) * (1 - wing)
 
 
 def plate_w(z):
-    return np.interp(z, [-2.95, -2.3, -1.8, -1.2, -.9], [.50, .50, .47, .40, .36])
+    return np.interp(z, [-3.7, -3.0, -2.3, -1.8, -1.2, -.9], [.40, .50, .56, .54, .41, .36])
 
 
 def plates(p, n):
@@ -70,11 +71,13 @@ def plates(p, n):
     w = plate_w(p[:, 2])
     side = (w - x) + .02 * np.sin(p[:, 2] * 9)
     # Belly only: in front of the neck axis
-    axis = np.interp(p[:, 2], [-2.95, -1.75, -1.15, -.5], [.66, .66, .66, .5])
+    axis = np.interp(p[:, 2], [-3.7, -3.2, -2.6, -1.9, -1.15, -.5], [2.0, 1.7, .95, .66, .66, .5])
     front = smoothstep(-.02, .10, axis - p[:, 1])
     side = np.where(front > .5, side, -1)
-    z = p[:, 2] - .42 * np.sqrt(x * x + .0025)
-    s = np.interp(z, [-3.3, -2.4, -1.7, -1.2, -.7], [0, 2.25, 4.45, 6.6, 9.4])
+    side = np.minimum(side, S.legs(np.stack([x, p[:, 1], p[:, 2]], 1)) - S.torso(p) - .02)
+    # Along the belly the rows count backwards instead of down
+    z = p[:, 2] - .58 * np.sqrt(x * x + .0025) - .85 * np.maximum(p[:, 1] - .45, 0) * smoothstep(-2.5, -3.1, p[:, 2])
+    s = np.interp(z, [-5.6, -3.2, -2.4, -1.7, -1.2, -.7], [0, 6.9, 9.4, 11.5, 13.2, 15.4])
     return side, np.floor(s), s - np.floor(s)
 
 
@@ -98,7 +101,10 @@ def scale_size(p):
     s = np.minimum(s, .050 + .34 * np.maximum(eye, 0) ** 1.1)
     h = head_mask(p)
     d = np.hypot(p[:, 0] - .95, p[:, 2] + 2.1)
-    b = np.interp(p[:, 2], [-2.6, -2.0, -1.3, -.7], [.21, .185, .150, .125]) + .03 * smoothstep(.6, .1, d)
+    b = np.interp(p[:, 2], [-3.75, -3.3, -2.6, -2.0, -1.3, -.7], [.082, .130, .165, .178, .150, .125]) + .03 * smoothstep(.6, .1, d)
+    b = np.where(p[:, 1] > 1.9, np.minimum(np.maximum(b, .17 * smoothstep(1.9, 2.4, p[:, 1])), .055 + .36 * S.tail_r(p[:, 1])), b)
+    ad, at = S.arm_param(np.stack([x, p[:, 1], p[:, 2]], 1))
+    b = np.where(ad < .26, np.minimum(b, .115 - .012 * at + .25 * np.maximum(ad - .2, 0)), b)
     return s * h + b * (1 - h)
 
 
@@ -106,7 +112,7 @@ class Scales:
     def __init__(self, V, F, iters=14):
         a, b, c = (V[F[:, i]] for i in range(3))
         ar = np.linalg.norm(np.cross(b - a, c - a), axis=1)
-        n = 260000
+        n = 620000
         f = rng.choice(len(F), n, p=ar / ar.sum())
         u, v = rng.random(n), rng.random(n)
         k = u + v > 1
@@ -137,6 +143,9 @@ class Scales:
         nrm = S.grad(S.sdf, s)
         flow = np.where((s[:, 2] < -1.9)[:, None], np.array([.25, .30, -1.]), np.array([.12, .25, -1.]))
         flow = np.where((S.GROUND < s[:, 2])[:, None] & (s[:, 1] > 1.1)[:, None], np.array([.45, .9, -.7]), flow)
+        flow = np.where((s[:, 1] > 2.2)[:, None], np.array([0, 1., -.15]), flow)
+        ad, at = S.arm_param(s)
+        flow = np.where((ad < .23)[:, None], np.where((at < 1)[:, None], S.ARM[1] - S.ARM[0], S.ARM[2] - S.ARM[1]), flow)
         crown = (s[:, 2] > -.55) & (s[:, 1] < .9) & (head_mask(s) > .9)
         flow = np.where(crown[:, None], np.array([.0, .6, 1.]), flow)
         flow = norm(flow - nrm * np.sum(flow * nrm, 1, keepdims=True))
@@ -212,6 +221,7 @@ def mix(a, b, t):
 CREAM, PINK, BLUE, LILAC, MINT = (srgb(h) for h in ('#efdcc4', '#e6c4b3', '#c6d6dd', '#d3c6d3', '#d3ddd0'))
 SKIN, LINE, MAUVE, DARK = (srgb(h) for h in ('#e4d3c4', '#8a6250', '#b08f8a', '#2e1712'))
 PLATE, HORN_A, HORN_B, TIP = (srgb(h) for h in ('#ecd2ae', '#c09f88', '#dfc9b1', '#f8ecda'))
+CLAW, CLAW_D = srgb('#c9ad92'), srgb('#8f745f')
 PEACH, PEACH_D = srgb('#e7a88a'), srgb('#c47a66')
 
 
@@ -369,6 +379,14 @@ class Skin:
         sc = mix(self.tint[k], CREAM * 1.04, smoothstep(.55, .9, t) * .4) * (.80 + .20 * smoothstep(.2, .7, t))[:, None] * (.93 + .14 * st)[:, None]
         sc = mix(sc, LINE, smoothstep(.88, .985, t) * .7)
         c = np.where((s < 0)[:, None], sc, c)
+        # Claws, then the bones of the wing
+        cl = mix(CLAW_D, CLAW, smoothstep(.05, .75, t)) * (.80 + .36 * st)[:, None]
+        cl = mix(cl, CREAM, smoothstep(.6, 1, t) * .35)
+        c = np.where((s >= 1000)[:, None], cl, c)
+        fi = mix(mix(SKIN, PINK, st) * .95, CREAM, .35 * smoothstep(.2, .9, t)) * (.86 + .22 * st)[:, None]
+        band = np.abs(((t * 26 + .4 * st) % 1) - .5) * 2
+        fi = mix(fi, LINE, smoothstep(.80, .98, band) * .30)
+        c = np.where((s >= 2000)[:, None], fi, c)
         return H, c, .40 + .2 * st
 
     def ear(self, a, p, paint=False):
@@ -393,6 +411,26 @@ class Skin:
         c = mix(m, skin, arm)
         c = mix(c, LINE, np.exp(-((close - .42) / .10) ** 2) * .28)
         c = mix(c, LINE, smoothstep(.985, 1.0, v / np.maximum(self.edge(u), .01)) * .35)
+        return H, c, .5 + .15 * n
+
+    def wing(self, a, p, paint=False):
+        v, close, u = a.T
+        back = u > 7
+        u = np.where(back, u - 10, u)
+        # Fine veins that fan out with the fingers
+        w = fbm(np.stack([u * 2.0, v * 1.6, v * 0], 1), 1., 15, 3) - .5
+        vein = fbm(np.stack([u * 5 + w * 2.5, v * 2.2 + w, u * 0], 1), 1., 18, 4)
+        ridg = 1 - np.abs(vein * 2 - 1)
+        H = ridg ** 6 * .0035 * (1 - close)
+        if not paint:
+            return H
+        n = fbm(p, 3.5, 12)
+        c = mix(PEACH, CREAM, smoothstep(.25, .95, v + (n - .5) * .5) * .75 + .12)
+        c = mix(c, PEACH_D, smoothstep(.45, .0, v) * .45)
+        c = mix(c, PEACH_D * .95, ridg ** 7 * .38)
+        c = mix(c, LINE, close * .30)
+        c = c * (.88 + .22 * n)[:, None]
+        c = mix(c, c * [.93, .88, .88], np.where(back, .5, 0.))
         return H, c, .5 + .15 * n
 
     @staticmethod
@@ -431,7 +469,7 @@ class Skin:
     def __call__(self, kind, p, a, paint=False):
         if kind == S.BODY:
             return self.body(p, paint)
-        return {S.HORN: self.horn, S.SPIKE: self.spike, S.EAR: self.ear, S.LID: self.lid}[kind](a, p, paint)
+        return {S.HORN: self.horn, S.SPIKE: self.spike, S.EAR: self.ear, S.LID: self.lid, S.WING: self.wing}[kind](a, p, paint)
 
 
 def iris(n=1024):

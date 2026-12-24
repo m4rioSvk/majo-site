@@ -2,7 +2,8 @@
 
 Units: the head is about two units wide. X is the dragon's left, Y points backwards, Z is up,
 so the dragon looks towards -Y. The body is a signed distance field turned into a mesh;
-horns, spikes and ears are swept shapes set into it.
+horns, spikes, claws, ears and wings are swept shapes set into it. The tail is modelled straight
+and curls through its bones.
 """
 from multiprocessing import Pool
 import numpy as np
@@ -10,14 +11,14 @@ from scipy.interpolate import CubicSpline
 from skimage import measure
 import fast_simplification
 
-GROUND = -2.95
+GROUND = -3.95
 EYE_R = .385
 EYE = np.array([.462, -.312, .0])
 EYE_YAW = np.radians(15)
 EYE_D = np.array([np.sin(EYE_YAW), -np.cos(EYE_YAW), 0.])   # where the eye looks
 EYE_X = np.array([np.cos(EYE_YAW), np.sin(EYE_YAW), 0.])    # outwards, across the eye
 EYE_Z = np.array([0., 0., 1.])
-BODY, HORN, SPIKE, EAR, LID = range(5)
+BODY, HORN, SPIKE, EAR, LID, WING = range(6)
 
 
 def smoothstep(a, b, x):
@@ -110,9 +111,110 @@ def nostril(p):
 NOSE_SIDE = 1.
 
 
+TAIL_Y, TAIL_STEP, TAIL_N = 2.55, .65, 10
+ARM = np.array([[.40, .98, -1.62], [1.32, 1.00, -1.42], [1.82, .62, -.56]])      # wing: shoulder, elbow, wrist
+
+
+def tail_r(y):
+    return np.interp(y, [2.0, 2.6, 3.2, 4.2, 5.6, 7.2, 8.4, 9.1], [.56, .50, .41, .325, .245, .165, .10, .055])
+
+
+def tail_z(y):
+    return GROUND + tail_r(y) * .93
+
+
+def stretch(p):
+    """The body below the shoulders is drawn a little shorter than it stands."""
+    q = p.copy()
+    q[:, 2] = np.where(q[:, 2] < -1.6, -1.6 + (q[:, 2] + 1.6) * .902, q[:, 2])
+    return q
+
+
+def torso(p):
+    p = stretch(p)
+    w = p * [1.12, 1, 1]
+    n = cap(w, (0, .48, -.45), (0, .68, -1.15), .56, .53)
+    n = smin(n, cap(w, (0, .68, -1.15), (0, .74, -1.75), .53, .62), .2)
+    n = smin(n, ell(p, (0, .76, -2.12), (.70, .74, .88)), .22)
+    n = smin(n, ell(p, (0, 1.22, -2.66), (.70, .98, .90), -.35), .25)
+    n = smin(n, ell(p, (0, 1.86, -2.98), (.72, .80, .74)), .25)
+    n = smin(n, cap(p, (0, .95, -1.55), (0, 2.1, -2.62), .30, .34), .30)
+    return n
+
+
+def tail(p):
+    y = np.clip(p[:, 1], 2.2, 9.1)
+    q = np.hypot(p[:, 0], p[:, 2] - tail_z(y))
+    return np.hypot(np.maximum(q, 0), (p[:, 1] - y)) - tail_r(y)
+
+
+def foot(p, c, turn, size):
+    """A paw with four knuckled toes. c is the ankle end of the paw on the ground."""
+    k, q = np.cos(turn), np.sin(turn)
+    v = (p - [c[0], c[1], GROUND]) / size
+    v = np.stack([v[:, 0] * k + v[:, 1] * q, -v[:, 0] * q + v[:, 1] * k, v[:, 2]], 1)
+    d = ell(v, (0, .02, .155), (.285, .33, .185), .18)
+    for i, (x, a, L) in enumerate(TOES):
+        s, k = np.sin(a), np.cos(a)
+        at = lambda t, z: (x + s * t, -.12 - k * t, z)
+        toe = smin(cap(v, at(0, .17), at(L * .55, .150), .085, .092), cap(v, at(L * .55, .150), at(L, .078), .088, .078), .03)
+        d = smin(d, toe, .035)
+    return d * size
+
+
+# Across the paw, heading, length
+TOES = [(-.205, -.38, .235), (-.075, -.12, .315), (.068, .12, .315), (.200, .38, .235)]
+FEET = [((.68, -.03), .10, 1.20), ((.95, 1.32), .24, 1.10)]
+
+
+def legs(p):
+    # Front: a round shoulder, a straight arm, a big paw
+    ground, p = p, stretch(p)
+    d = ell(p, (.62, .60, -2.02), (.36, .46, .58), .10)
+    d = smin(d, cap(p, (.67, .64, -2.15), (.70, .66, -2.72), .345, .305), .16)
+    d = smin(d, cap(p, (.70, .64, -2.74), (.68, .18, -3.40), .310, .250), .12)
+    d = smin(d, foot(ground, *FEET[0]), .10)
+    # Back: a folded thigh over a long foot
+    h = ell(p, (.74, 1.80, -2.90), (.42, .62, .68), .25)
+    h = smin(h, ell(p, (.86, 1.46, -2.80), (.31, .36, .42)), .20)
+    h = smin(h, cap(p, (.90, 1.42, -3.0), (.92, 1.66, -3.46), .27, .19), .14)
+    h = smin(h, foot(ground, *FEET[1]), .10)
+    return np.minimum(d, h)
+
+
+def arm_param(p):
+    """Distance to the wing's arm and position along it: 0 shoulder, 1 elbow, 2 wrist."""
+    best, T = np.full(len(p), 9.), np.zeros(len(p))
+    for i in range(2):
+        ab = ARM[i + 1] - ARM[i]
+        t = np.clip((p - ARM[i]) @ ab / (ab @ ab), 0, 1)
+        d = np.linalg.norm(p - ARM[i] - t[:, None] * ab, axis=1)
+        T = np.where(d < best, i + t, T)
+        best = np.minimum(d, best)
+    return best, T
+
+
+def arm(p):
+    d = cap(p, ARM[0], ARM[1], .205, .135)
+    d = smin(d, cap(p, ARM[1], ARM[2], .135, .098), .07)
+    return smin(d, np.linalg.norm(p - ARM[2], axis=1) - .125, .05)
+
+
 def sdf(P):
     p = np.array(P, float)
     p[:, 0] = np.abs(p[:, 0])
+    d = np.full(len(p), 1.)
+    i = (p[:, 2] > -1.9) & (p[:, 1] < 1.7)
+    if i.any():
+        d[i] = skull(p[i])
+    n = smin(torso(p), tail(p), .22)
+    n = smin(n, legs(p), .13)
+    n = smin(n, arm(p), .18)
+    d = smin(d, n, .11)
+    return smax(d, GROUND - p[:, 2], .05)
+
+
+def skull(p):
     # Skull, broad flat face, cheeks and a short tapering muzzle
     d = ell(p, (0, .05, .17), (.95, .775, .90))
     d = smin(d, ell(p, (0, -.12, -.01), (.955, .615, .62)), .16)
@@ -157,16 +259,7 @@ def sdf(P):
     # Horn roots
     d = smin(d, cap(p, (.62, -.05, .58), (.72, .04, .78), .28, .23), .18)
     d = smin(d, cap(p, (.78, .06, .10), (.95, .16, .17), .19, .10), .12)
-    # Neck and body
-    w = p * [1.12, 1, 1]
-    n = cap(w, (0, .48, -.45), (0, .70, -1.15), .56, .53)
-    n = smin(n, cap(w, (0, .70, -1.15), (0, .70, -1.75), .53, .65), .2)
-    n = smin(n, ell(p, (0, .62, -2.35), (.86, .80, .95)), .3)
-    n = smin(n, ell(p, (0, 1.65, -2.75), (1.02, 1.45, .98), -.16), .35)
-    n = smin(n, ell(p, (.80, .50, -2.44), (.37, .45, .60)), .13)
-    n = smin(n, cap(p, (.88, .46, -2.4), (.92, .34, -3.1), .36, .30), .12)
-    d = smin(d, n, .11)
-    return smax(d, GROUND - p[:, 2], .05)
+    return d
 
 
 def grad(f, p, e=.004):
@@ -192,18 +285,25 @@ def project(p, steps=4):
     return p
 
 
-def _slab(a):
-    x, y, z = a
-    Y, Z = np.meshgrid(y, z, indexing='ij')
-    return sdf(np.stack([np.full(Y.size, x), Y.ravel(), Z.ravel()], 1)).reshape(Y.shape).astype(np.float32)
+def _block(a):
+    lo, n, step = a
+    g = np.stack(np.meshgrid(*[lo[i] + np.arange(n[i]) * step for i in range(3)], indexing='ij'), -1).reshape(-1, 3)
+    return sdf(g).reshape(n).astype(np.float32)
 
 
 def body(step=.0125, keep=.42):
-    lo, hi = np.array([0, -1.7, GROUND - .06]), np.array([1.5, 3.4, 1.4])
-    n = np.ceil((hi - lo) / step).astype(int) + 1
-    ax = [lo[i] + np.arange(n[i]) * step for i in range(3)]
+    lo, hi = np.array([0, -1.7, GROUND - .06]), np.array([1.95, 9.3, 1.4])
+    # Look at coarse blocks first and sample only those the surface can pass through
+    b = 10
+    nb = np.ceil((hi - lo) / (step * b)).astype(int)
+    c = np.stack(np.meshgrid(*[np.arange(n) for n in nb], indexing='ij'), -1).reshape(-1, 3)
+    d = chunks(sdf, lo + (c + .5) * b * step)
+    vol = np.repeat(np.repeat(np.repeat(np.where(d < 0, -.1, .1).astype(np.float32).reshape(nb), b, 0), b, 1), b, 2)
+    near = c[np.abs(d) < b * step * 1.7]
     with Pool() as pool:
-        vol = np.stack(pool.map(_slab, [(x, ax[1], ax[2]) for x in ax[0]], chunksize=4))
+        for k, v in zip(near, pool.imap(_block, [(lo + k * b * step, (b, b, b), step) for k in near], chunksize=64)):
+            x, y, z = k * b
+            vol[x:x + b, y:y + b, z:z + b] = v
     V, F, _, _ = measure.marching_cubes(vol, 0, spacing=(step,) * 3)
     V = V + lo
     # Only the outer skin: drop anything that is not connected to it
@@ -334,35 +434,119 @@ def ear():
     N = norm(np.cross(np.gradient(P, axis=0), np.gradient(P, axis=1)))
     if N[..., 1].mean() > 0:
         N = -N              # N points to the front
-    parts = []
-    m = nv + 1
-    i, j = np.meshgrid(np.arange(nu), np.arange(nv), indexing='ij')
+    return sheet(P, N, th, ln[:, None] * v[None], close, u, EAR, base[1])
+
+
+def sheet(P, N, th, along, close, u, kind, anchor, front=(0, -1, 0), seam=False):
+    """Closes a grid of points into a thin two-sided sheet; with seam the first ray lies on the centre line."""
+    nu, m = P.shape[0] - 1, P.shape[1]
+    i, j = np.meshgrid(np.arange(nu), np.arange(m - 1), indexing='ij')
     a = (i * m + j).ravel()
     q = np.stack([a, a + 1, a + m + 1, a + m], 1)
     F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
-    att = np.stack([np.repeat(ln[:, None], m, 1) * v[None], np.repeat(close[:, None], m, 1), np.repeat(u[:, None], m, 1)], -1).reshape(-1, 3)
+    att = np.stack([along, np.repeat(close[:, None], m, 1), np.repeat(u[:, None], m, 1)], -1).reshape(-1, 3)
     k = len(att)
-    Vf, Vb = (P + N * th[..., None]), (P - N * th[..., None])
-    # rounded outer rim along the top ray
-    V = np.concatenate([Vf.reshape(-1, 3), Vb.reshape(-1, 3)])
+    V = np.concatenate([(P + N * th[..., None]).reshape(-1, 3), (P - N * th[..., None]).reshape(-1, 3)])
     att = np.concatenate([att, att + [0, 0, 10]])
     F = np.concatenate([F, F[:, ::-1] + k])
-    rim = [i * m + nv for i in range(nu + 1)]
-    top = [j for j in range(m)]
-    bot = [nu * m + j for j in range(m)]
+    rim = [i * m + m - 1 for i in range(nu + 1)]
     E = []
-    for L in (top, rim, bot):
+    for L in ([] if seam else [list(range(m))]) + [rim, [nu * m + j for j in range(m)]]:
         for x, y in zip(L, L[1:]):
             E += [[x, y, y + k], [x, y + k, x + k]]
     F = np.concatenate([F, E])
     import trimesh
+    ar = np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    F = F[ar > 1e-10]
     tm = trimesh.Trimesh(V, F, process=False)
     tm.fix_normals()
     F = np.array(tm.faces)
     N = np.array(tm.vertex_normals)
-    if np.sum(N[:k] * -np.array([0, 1, 0])) < 0:
+    if np.sum(N[:k] @ np.array(front, float)) < 0:
         F, N = F[:, ::-1], -N
-    return dict(V=V, F=F, N=N, kind=np.full(len(V), EAR), a=att, anchor=np.tile(base[1], (len(V), 1)))
+    if seam:
+        s = np.r_[0:m, k:k + m]
+        V[s, 0] = N[s, 0] = 0
+        N = norm(N)
+    return dict(V=V, F=F, N=N, kind=np.full(len(V), kind), a=att, anchor=np.tile(np.array(anchor, float), (len(V), 1)))
+
+
+def arc(a, mid, b, n):
+    """Smooth curve from a through mid to b."""
+    a, mid, b = (np.array(q, float) for q in (a, mid, b))
+    s = np.linalg.norm(mid - a) / (np.linalg.norm(mid - a) + np.linalg.norm(b - mid))
+    return CubicSpline([0, s, 1], np.stack([a, mid, b]))(np.linspace(0, 1, n))
+
+
+def web(rays, cuts, sag, th, kind, anchor, per=16, **kw):
+    """Skin stretched over rays that share an origin, scalloped between their tips."""
+    R = np.stack(rays)
+    k, m = R.shape[:2]
+    u = np.linspace(0, k - 1, (k - 1) * per + 1)
+    i = np.minimum(u.astype(int), k - 2)
+    f = u - i
+    ln = 1 - np.array(cuts)[i] * (4 * f * (1 - f)) ** .8
+    v = np.linspace(0, 1, m)
+    s = ln[:, None] * v * (m - 1)
+    j = np.minimum(s.astype(int), m - 2)
+    g = (s - j)[..., None]
+    at = lambda q: R[q[:, None], j] * (1 - g) + R[q[:, None], j + 1] * g
+    P = at(i) * (1 - f[:, None, None]) + at(i + 1) * f[:, None, None]
+    P = P + np.array(sag)[i][:, None] * (4 * f * (1 - f))[:, None, None] * np.sin(np.pi * np.clip(s / (m - 1), 0, 1) ** .8 * .8)[..., None]
+    N = norm(np.cross(np.gradient(P, axis=0), np.gradient(P, axis=1)) + 1e-9)
+    N[:, 0] = N[:, 1]
+    close = np.exp(-(np.abs(u - np.round(u)) / .07) ** 2)
+    return sheet(P, N, np.full(P.shape[:2], th), ln[:, None] * v[None], close, u, kind, anchor, **kw)
+
+
+def wing():
+    """Three long fingers from the wrist with skin between them and along the arm."""
+    w = ARM[2]
+    n = 41
+    rays = [arc(w, (2.64, .72, -.82), (3.25, 1.04, -1.98), n),
+            arc(w, (2.27, .82, -1.18), (2.58, 1.14, -2.22), n),
+            arc(w, (1.89, .88, -1.32), (1.95, 1.18, -2.28), n)]
+    # The last ray runs back down the arm, just under it, to the flank
+    s = CubicSpline([0, .52, 1], np.array([w + [0, .03, 0], ARM[1] + [.0, .07, -.05], [.66, 1.22, -1.86]]))(np.linspace(0, 1, n))
+    out = [web(rays + [s], [.17, .19, .24], [[0, .13, 0], [0, .12, 0], [0, .10, 0]], .008, WING, w)]
+    for i, c in enumerate(rays):
+        t = np.linspace(0, 1, n)
+        q = (.050 - .036 * t) * (1 + .22 * np.exp(-((t - .5) / .05) ** 2)) * (1.12 if i == 0 else .92)
+        q[-3:] *= [.8, .55, .1]
+        e = c.copy()
+        out.append(sweep(e, q, q, (0, -1, .2), SPIKE, 10, seed=2000 + i, anchor=w))
+        d = norm(c[-1] - c[-4])
+        out.append(spike(c[-1] - d * .05, d, .19, .030, .030, (0, .0, -.10), seed=1000 + i, seg=10))
+    # Hooked thumb
+    out.append(spike(w + [-.01, -.03, .06], norm(np.array([.10, -.40, 1.])), .40, .092, .080, (.10, .34, -.02), along=(0, 1, .4), seed=1010, power=.7))
+    return out
+
+
+def tail_fin():
+    """A flat leaf at the end of the tail."""
+    z = tail_z(8.6)
+    o = np.array([0, 8.55, z])
+    n = 25
+    rays = [arc(o, (0, 9.4, z + .03), (0, 10.25, z - .02), n), arc(o, (.16, 9.3, z + .03), (.27, 9.95, z - .01), n),
+            arc(o, (.24, 9.12, z + .02), (.47, 9.58, z), n), arc(o, (.20, 8.86, z), (.46, 9.12, z), n)]
+    out = [web(rays, [.10, .13, .16], [[0, 0, .02]] * 3, .012, WING, (0, 9.3, z), front=(0, 0, 1), seam=True)]
+    for i, c in enumerate(rays):
+        t = np.linspace(0, 1, n)
+        q = .040 * (1 - t) ** .8 + .004
+        out.append(sweep(c, q, q, (0, 0, 1), SPIKE, 12, half=i == 0, seed=2010 + i, anchor=(0, 9.3, z)))
+    return out
+
+
+def claws():
+    out = []
+    for f, (c, turn, size) in enumerate(FEET):
+        k, q = np.cos(turn), np.sin(turn)
+        rot = np.array([[k, -q, 0], [q, k, 0], [0, 0, 1]])
+        for i, (x, a, L) in enumerate(TOES):
+            d = np.array([np.sin(a), -np.cos(a), 0])
+            p = np.array([x, -.12, .105]) + d * (L + .025)
+            out.append(spike(rot @ p * size + [c[0], c[1], GROUND], rot @ norm(d + [0, 0, .02]), .235 * size, .062, .054, (0, 0, -.42), along=(0, 0, 1), seed=1020 + f * 4 + i, power=.7))
+    return out
 
 
 def lid():
@@ -400,8 +584,8 @@ def spikes():
     out = []
     seed = [0]
 
-    def put(o, d, L, ra, rb, lean, sink=.05, half=False, along=None, bend=(0, 0, 0), power=.85):
-        p, n = hit(o, d)
+    def put(o, d, L, ra, rb, lean, sink=.05, half=False, along=None, bend=(0, 0, 0), power=.85, far=3.):
+        p, n = hit(o, d, far)
         if half:
             p[0] = 0
             n[0] = 0
@@ -415,12 +599,18 @@ def spikes():
                            (108, .31, .18, .075), (132, .27, .16, .065)]:
         a = np.radians(ang)
         put(c, (0, -np.cos(a), np.sin(a)), L, ra, rb, (0, .55, .35 if ang < 60 else .15), half=True, bend=(0, .40, .06), along=(0, 1, -.2), power=.75)
-    # Fins down the back of the neck and the back
-    for o, d, L, ra in [((0, .3, -.22), (0, 1, .0), .58, .22), ((0, .5, -.58), (0, 1, .0), .72, .24), ((0, .6, -.98), (0, 1, .0), .70, .24),
-                        ((0, .6, -1.36), (0, 1, .05), .62, .23), ((0, .6, -1.72), (0, 1, .25), .40, .185), ((0, .9, -2.1), (0, .8, .7), .36, .17),
-                        ((0, 1.25, -2.4), (0, .45, .9), .32, .16), ((0, 1.6, -2.6), (0, .35, 1), .29, .15), ((0, 1.95, -2.7), (0, .45, 1), .25, .135),
-                        ((0, 2.2, -2.7), (0, .8, 1), .20, .11)]:
-        put(o, d, L, ra, .05, (0, .35, -.05) if o[2] < -1.8 else (0, .1, .05), half=True, along=(0, .3, 1), bend=(0, .12, -.42), power=.75)
+    # Fins down the neck, thorns along the back
+    for o, d, L, ra in [((0, .3, -.22), (0, 1, .0), .58, .22), ((0, .5, -.58), (0, 1, .0), .68, .23), ((0, .6, -.98), (0, 1, .0), .60, .22),
+                        ((0, .7, -1.34), (0, 1, .10), .46, .19), ((0, .9, -1.66), (0, 1, .45), .34, .165), ((0, 1.1, -1.95), (0, .8, .75), .28, .15),
+                        ((0, 1.35, -2.2), (0, .7, .8), .27, .145), ((0, 1.6, -2.45), (0, .7, .8), .27, .145), ((0, 1.8, -2.7), (0, .8, .7), .27, .145),
+                        ((0, 2.0, -2.95), (0, .9, .6), .27, .145), ((0, 2.3, -3.1), (0, .8, .9), .27, .145)]:
+        put(o, d, L, ra, .05, (0, .35, -.05) if o[2] < -1.5 else (0, .1, .05), half=True, along=(0, .3, 1), bend=(0, .12, -.42), power=.75)
+    for i, y in enumerate(np.arange(2.95, 8.75, .335)):
+        k = 1 - .62 * i / 17
+        put((0, y, tail_z(y)), (0, .1, 1), .26 * k, .150 * k, .045 * k + .008, (0, .75, 0), sink=.04 * k, half=True, along=(0, 1, 0), bend=(0, .25, -.10), power=.75)
+    # Small thorns behind the elbow
+    for z, L in [(-2.44, .12), (-2.60, .15), (-2.77, .15), (-2.94, .11)]:
+        put((.70, .62, z), (.55, 1, 0), L, .055, .040, (.1, .3, .55), sink=.03, along=(0, 0, 1), far=.5)
     # Brow: short thorns lying back along an arch, clear of the lid.
     # (across the eye, height, length, half width, outward lean, upward lean)
     for a, b, L, r, o, u in [(-.330, .400, .175, .050, .0, 2.2), (-.165, .425, .205, .064, .25, 1.8), (.020, .440, .220, .066, .55, 1.4),

@@ -21,9 +21,21 @@ os.makedirs(A.out, exist_ok=True)
 t0 = time.time()
 say = lambda *a: print(f'{time.time() - t0:6.1f}s', *a, flush=True)
 
-BONES = {'Root': (0, .9, S.GROUND), 'Neck': (0, .62, -1.75), 'Head': (0, .38, -.72), 'Ear_L': (.90, .18, .14), 'Ear_R': (-.90, .18, .14)}
-PARENT = {'Root': None, 'Neck': 'Root', 'Head': 'Neck', 'Ear_L': 'Head', 'Ear_R': 'Head'}
+BONES = {'Root': (0, 1.4, S.GROUND), 'Neck': (0, .62, -1.55), 'Head': (0, .38, -.72)}
+PARENT = {'Root': None, 'Neck': 'Root', 'Head': 'Neck'}
+MIRROR = np.array([-1, 1, 1])
+for name, at, parent in (('Ear', (.90, .18, .14), 'Head'), ('Wing', S.ARM[0], 'Root'), ('Hand', S.ARM[2], 'Wing')):
+    for side in 'LR':
+        BONES[f'{name}_{side}'] = tuple(np.array(at) * (MIRROR if side == 'R' else 1))
+        PARENT[f'{name}_{side}'] = parent + (f'_{side}' if parent == 'Wing' else '')
+for i in range(S.TAIL_N):
+    y = S.TAIL_Y + i * S.TAIL_STEP
+    BONES[f'Tail_{i + 1}'] = (0, y, S.tail_z(y))
+    PARENT[f'Tail_{i + 1}'] = f'Tail_{i}' if i else 'Root'
 NAMES = list(BONES)
+IX = {b: i for i, b in enumerate(NAMES)}
+# The tail is modelled straight back and curls round the dragon's left side. Headings in degrees
+CURL = [35, 70, 100, 125, 145, 162, 173, 181, 189, 197]
 
 
 def merge(parts):
@@ -36,11 +48,11 @@ def merge(parts):
     return out
 
 
-body = S.body(step=.0125 if A.draft else .0112, keep=1 if A.draft else .22)
+body = S.body(step=.020 if A.draft else .0115, keep=1 if A.draft else .16)
 say('body', len(body['F']))
 skin = K.Skin(body)
 say('scales', skin.sc.n)
-M = merge([body, S.horn(), *S.horn_collar(), S.ear(), *S.spikes()])
+M = merge([body, S.horn(), *S.horn_collar(), S.ear(), *S.spikes(), *S.wing(), *S.tail_fin(), *S.claws()])
 L = S.lid()
 nskin = len(M['F'])
 M = merge([M, L])
@@ -51,7 +63,7 @@ say('half model', len(M['F']), 'triangles')
 def relief(p, a, kind, paint=False):
     H = np.zeros(len(p), np.float32)
     C, R = np.zeros((len(p), 3), np.float32), np.zeros(len(p), np.float32)
-    for k in range(5):
+    for k in range(6):
         i = np.where(kind == k)[0]
         for j in range(0, len(i), 500000):
             q = i[j:j + 500000]
@@ -122,10 +134,11 @@ def bake(n):
     F = M['F']
     at = xatlas.Atlas()
     c = M['V'][F].mean(1)
-    head = (fkind != S.BODY) | (K.head_mask(c) > .5)
+    face = (K.head_mask(c) > .5) & (c[:, 1] < 1.3) | (fkind == S.HORN) | (fkind == S.EAR)
+    head = face | (fkind == S.SPIKE) & (c[:, 2] > -.9) & (c[:, 0] < 1.2) & (c[:, 1] < 1.2)
     lid = fkind == S.LID
-    low = ~head & (c[:, 1] > 1.2)
-    groups = [(np.where(head & ~lid)[0], 1.45), (np.where(~head & ~low)[0], 1.0), (np.where(low)[0], .62), (np.where(lid)[0], .7)]
+    low = ~head & ((fkind == S.WING) | (c[:, 1] > 2.2))
+    groups = [(np.where(head & ~lid)[0], 1.5), (np.where(~head & ~low & ~lid)[0], .95), (np.where(low & ~lid)[0], .72), (np.where(lid)[0], .7)]
     maps = []
     for idx, sc in groups:
         u, inv = np.unique(F[idx], return_inverse=True)
@@ -261,22 +274,41 @@ png(to_srgb(K.iris(1024)), 'iris.png')
 # ---------------------------------------------------------------- weights and mirroring
 
 
-def weights(p):
+def weights(p, kind, a):
+    w = np.zeros((len(p), len(NAMES)))
     s = (p[:, 2] + 1.15) - .35 * (p[:, 1] - .55)
     head = smoothstep(-.32, .30, s)
-    neck = smoothstep(-2.35, -1.35, p[:, 2]) * (1 - head)
-    return np.stack([1 - head - neck, neck, head, 0 * s, 0 * s], 1)
+    neck = smoothstep(-1.95, -1.15, p[:, 2]) * (1 - head)
+    # Tail: each point is shared by the two nearest bones
+    c = np.clip((p[:, 1] - S.TAIL_Y) / S.TAIL_STEP + .5, 0, S.TAIL_N - 1e-6)
+    i = c.astype(int)
+    f = smoothstep(0, 1, c - i)
+    # Wing: the upper arm follows Wing, everything past the wrist follows Hand
+    d, t = S.arm_param(p)
+    on = smoothstep(.34, .22, d) * smoothstep(.12, .60, t)
+    hand = smoothstep(1.80, 2.0, t)
+    m = kind == S.WING
+    on = np.where(m & (p[:, 1] < 3), 1., on)
+    hand = np.where(m & (p[:, 1] < 3), 1 - smoothstep(2, 3, a[:, 2] % 10), hand)
+    w[:, IX['Head']], w[:, IX['Neck']] = head * (1 - on), neck * (1 - on)
+    w[:, IX['Wing_L']], w[:, IX['Hand_L']] = on * (1 - hand), on * hand
+    first = np.array([IX['Root']] + [IX[f'Tail_{k + 1}'] for k in range(S.TAIL_N)])
+    rest = 1 - w.sum(1)
+    r = np.arange(len(p))
+    w[r, first[i]] += rest * (1 - f)
+    w[r, first[i + 1]] += rest * f
+    return w
 
 
 def ship(vsel, faces, uvs, mirror, lid=False):
     """Vertices of one half, or both halves joined on the centre line."""
     P, N = W[vsel], M['N'][vsel]
-    wt = weights(M['anchor'][vsel])
+    wt = weights(M['anchor'][vsel], M['kind'][vsel], M['a'][vsel])
     e = M['kind'][vsel] == S.EAR
     wt[e] = 0
     k = np.clip(M['a'][vsel[e]][:, 0] * 2.2, 0, 1)
-    wt[e, 2], wt[e, 3] = 1 - k, k
-    wr = wt[:, [0, 1, 2, 4, 3]]
+    wt[e, IX['Head']], wt[e, IX['Ear_L']] = 1 - k, k
+    wr = wt[:, [IX[b[:-1] + 'R'] if b.endswith('_L') else IX[b[:-1] + 'L'] if b.endswith('_R') else i for i, b in enumerate(NAMES)]]
     n = len(vsel)
     mid = P[:, 0] == 0
     ids = np.where(mid, np.arange(n), 0)
@@ -372,14 +404,19 @@ yy = lambda p: Y(np.array(p, float))
 for b in NAMES:
     pa = PARENT[b]
     o = yy(BONES[b]) - (yy(BONES[pa]) if pa else 0)
-    bone[b] = node(b, bone[pa] if pa else root, translation=o.tolist())
+    turn = {}
+    if b.startswith('Tail_'):
+        i = int(b[5:]) - 1
+        h = -np.radians(CURL[i] - (CURL[i - 1] if i else 0)) / 2
+        turn = dict(rotation=[0, float(np.sin(h)), 0, float(np.cos(h))])
+    bone[b] = node(b, bone[pa] if pa else root, translation=o.tolist(), **turn)
 u, f = sub(~fl)
 Vv, Nn_, UV, wt, FF, src = ship(vm[u], f, uv[u], True)
 me = add_mesh('Dragon_Skin', Vv, Nn_, UV, FF, 0, wt, vcol[vm[u]][src] if A.draft else None)
-ib = np.tile(np.eye(4, dtype='<f4'), (5, 1, 1))
+ib = np.tile(np.eye(4, dtype='<f4'), (len(NAMES), 1, 1))
 for i, b in enumerate(NAMES):
     ib[i, 3, :3] = -yy(BONES[b])
-J['skins'].append(dict(joints=[bone[b] for b in NAMES], skeleton=bone['Root'], inverseBindMatrices=acc(ib.reshape(5, 16), 'MAT4', 5126)))
+J['skins'].append(dict(joints=[bone[b] for b in NAMES], skeleton=bone['Root'], inverseBindMatrices=acc(ib.reshape(-1, 16), 'MAT4', 5126)))
 node('Dragon_Skin', root, mesh=me, skin=0)
 
 ev, ef, en, euv = S.eyeball()
