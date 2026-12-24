@@ -12,8 +12,8 @@ import fast_simplification
 
 GROUND = -2.95
 EYE_R = .385
-EYE = np.array([.538, -.362, .0])
-EYE_YAW = np.radians(16)
+EYE = np.array([.510, -.268, .0])
+EYE_YAW = np.radians(21)
 EYE_D = np.array([np.sin(EYE_YAW), -np.cos(EYE_YAW), 0.])   # where the eye looks
 EYE_X = np.array([np.cos(EYE_YAW), np.sin(EYE_YAW), 0.])    # outwards, across the eye
 EYE_Z = np.array([0., 0., 1.])
@@ -56,12 +56,12 @@ def cap(p, a, b, ra, rb):
     return np.linalg.norm(p - a - t[:, None] * ab, axis=1) - (ra + (rb - ra) * t)
 
 
-MOUTH = CubicSpline([-1.5, -1.24, -1.0, -.86, -.75, -.65, -.50], [-.765, -.77, -.80, -.715, -.615, -.545, -.50])
-MOUTH_END = -.60
+MOUTH = CubicSpline([-1.5, -1.24, -1.02, -.82, -.62, -.44, -.28, -.10], [-.800, -.805, -.825, -.810, -.755, -.655, -.510, -.36])
+MOUTH_END = -.36
 
 
 def mouth_z(p):
-    return MOUTH(np.clip(p[:, 1], -1.5, -.50))
+    return MOUTH(np.clip(p[:, 1], -1.5, -.10)) + .22 * np.minimum(p[:, 0] ** 2, .7)
 
 
 def mouth_fade(p):
@@ -99,22 +99,22 @@ def sdf(P):
     p = np.array(P, float)
     p[:, 0] = np.abs(p[:, 0])
     # Skull, broad flat face, cheeks and a short tapering muzzle
-    d = ell(p, (0, .04, .17), (.95, .87, .90))
-    d = smin(d, ell(p, (0, -.17, .06), (1.0, .72, .68)), .16)
-    d = smin(d, ell(p, (.55, -.27, -.31), (.51, .53, .41)), .16)
+    d = ell(p, (0, .05, .17), (.95, .83, .90))
+    d = smin(d, ell(p, (0, -.12, -.01), (.955, .70, .62)), .16)
+    d = smin(d, ell(p, (.44, -.16, -.33), (.45, .52, .38)), .20)
     d = smin(d, cap(p, (0, -.52, .10), (0, -.84, -.38), .27, .28), .20)
-    d = smin(d, ell(p, (0, -.76, -.555), (.41, .52, .315), -.08), .15)
+    d = smin(d, ell(p, (0, -.76, -.555), (.42, .53, .315), -.08), .25)
     jaw = ell(p, (0, -.52, -.84), (.37, .55, .195), .10)
-    jaw = smin(jaw, ell(p, (.34, -.14, -.58), (.36, .44, .22), .28), .18)
+    jaw = smin(jaw, ell(p, (.32, -.16, -.60), (.34, .46, .21), .28), .20)
     d = smin(d, jaw, .13)
     # Brow, lids and eye socket
-    d = smin(d, cap(p, (.30, -.76, .30), (.56, -.74, .37), .02, .045), .20)
-    d = smin(d, cap(p, (.56, -.74, .37), (.90, -.40, .30), .045, .045), .20)
+    d = smin(d, cap(p, (.42, -.64, .36), (.56, -.60, .38), .005, .03), .22)
+    d = smin(d, cap(p, (.54, -.61, .37), (.86, -.30, .30), .03, .035), .20)
     hollow = np.linalg.norm((p - EYE - EYE_D * EYE_R) / [1, 1, .92], axis=1)
-    d = d + .045 * np.exp(-((hollow - .36) / .10) ** 2)
+    d = d + .008 * np.exp(-((hollow - .36) / .10) ** 2)
     # Pull the face back from the eyeball so the lids hug it
-    d = smax(d, EYE_R + .035 - np.linalg.norm(p - EYE - EYE_D * .06, axis=1), .12)
-    d = smin(d, np.linalg.norm(p - EYE, axis=1) - (EYE_R + .040), .08)
+    d = smax(d, EYE_R + .020 - np.linalg.norm(p - EYE - EYE_D * .06, axis=1), .18)
+    d = smin(d, np.linalg.norm(p - EYE, axis=1) - (EYE_R + .040), .16)
     front = eye_front(p)
     op = np.where(front > 0, eye_opening(p), 1.)
     d = smax(d, -op, .030)
@@ -130,8 +130,8 @@ def sdf(P):
     near = smoothstep(.25, .0, np.abs(d))
     d = d - near * f * (.017 * np.exp(-((zm - .075) / .06) ** 2) + .020 * np.exp(-((zm + .065) / .05) ** 2))
     d = d + near * f * .017 * np.exp(-(zm / .020) ** 2)
-    corner = np.linalg.norm(p - np.array([.74, -.56, -.50]), axis=1)
-    d = d - .030 * np.exp(-((corner - .06) / .055) ** 2) * smoothstep(-.68, -.55, p[:, 1])
+    corner = np.linalg.norm(p - np.array([.74, -.33, -.50]), axis=1)
+    d = d - .030 * np.exp(-((corner - .06) / .055) ** 2) * smoothstep(-.45, -.32, p[:, 1])
     # Horn roots
     d = smin(d, cap(p, (.62, -.05, .58), (.72, .04, .78), .28, .23), .18)
     d = smin(d, cap(p, (.78, .06, .10), (.95, .16, .17), .19, .10), .12)
@@ -262,7 +262,7 @@ def spike(p, d, L, ra, rb, bend=(0, 0, 0), along=(0, 1, 0), half=False, seed=0, 
     return sweep(C, ra * r, rb * r, along, SPIKE, seg, half, seed)
 
 
-def horn():
+def horn_path():
     P = np.array([[.66, -.06, .66], [.79, .12, .94], [.89, .40, 1.13], [.96, .68, 1.30], [1.00, .84, 1.53], [1.00, .88, 1.72]])
     s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
     s /= s[-1]
@@ -270,6 +270,11 @@ def horn():
     C = CubicSpline(s, P)(t)
     r = .285 * (1 - t ** 1.75 * .97) * (1 - .10 * t)
     r[-1] = .004
+    return t, C, r
+
+
+def horn():
+    t, C, r = horn_path()
     ring = HORN_RINGS(t)
     f = ring - np.floor(ring)
     r = r * (1 + .055 * (f - .5) * smoothstep(1, .8, t) * smoothstep(0, .02, f))
@@ -396,17 +401,37 @@ def spikes():
         put(o, d, L, ra, .05, (0, .35, -.05) if o[2] < -1.8 else (0, .1, .05), half=True, along=(0, .3, 1), bend=(0, .12, -.42), power=.75)
     # Brow: short thorns lying back along an arch, clear of the lid.
     # (across the eye, height, length, half width, outward lean, upward lean)
-    for a, b, L, r, o, u in [(-.325, .255, .160, .050, .25, 1.0), (-.165, .400, .165, .066, .55, 1.0), (.020, .440, .145, .070, .80, .85),
-                             (.185, .415, .135, .066, .95, .70), (.300, .355, .105, .054, 1.0, .60), (.365, .285, .085, .043, 1.0, .50),
+    for a, b, L, r, o, u in [(-.330, .400, .150, .046, .0, 2.2), (-.165, .425, .195, .060, .25, 1.8), (.020, .440, .190, .064, .55, 1.4),
+                             (.185, .415, .175, .062, .85, 1.0), (.300, .355, .135, .054, 1.0, .60), (.365, .285, .105, .043, 1.0, .50),
                              (.405, .215, .065, .034, 1.0, .40)]:
-        put(EYE + EYE_X * a + EYE_Z * b - EYE_D * .35, EYE_D, L, r, r * .62, tuple(EYE_X * o * 1.3 + EYE_Z * u * 1.3 + np.array([0, .25, 0])),
-            sink=.03, along=EYE_X * .7 - EYE_Z * .3, bend=(.05, .12, .10), power=.8)
+        put(EYE + EYE_X * a + EYE_Z * b - EYE_D * .35, EYE_D, L, r, r * .62, tuple(EYE_X * o * .55 + EYE_Z * u * .75 + np.array([0, 1.75, 0])),
+            sink=.03, along=EYE_X * .7 - EYE_Z * .3, bend=(.02, .22, -.04), power=.8)
     # Cheek frill
     for o, d, L, r in [((.4, .02, -.06), (1, .16, -.02), .26, .100), ((.4, .02, -.27), (1, .14, -.04), .33, .120),
                        ((.4, .0, -.47), (1, .12, -.06), .28, .105), ((.35, -.06, -.63), (1, .06, -.08), .20, .08)]:
         put(o, d, L, r, r * .72, (.35, .55, .02), along=(0, .2, 1), bend=(0, .12, .10))
     # Two small ones behind the ear
     put((.3, .4, .45), (1, .75, .1), .20, .08, .055, (0, .7, .3), along=(0, 1, 0))
+    return out
+
+
+def horn_collar():
+    """Rows of skin scales that climb out of the skull and overlap the root of the horn."""
+    t, C, r = horn_path()
+    T, A, B = frames(C, np.array([0, -.6, .8]))
+    out, seed = [], -1
+    for row, (dt, n, w, L) in enumerate([(.085, 12, .088, .17), (.045, 13, .090, .18), (.005, 14, .092, .18), (-.035, 15, .092, .18)]):
+        for j in range(n):
+            th = 2 * np.pi * (j + .5 * (row % 2)) / n
+            out_ = np.cos(th) * A + np.sin(th) * B * .94
+            P = C + out_ * r[:, None]
+            free = np.where(sdf(P) > .0)[0]
+            t0 = t[free[0]] + dt + .008 * np.sin(j * 2.4 + row)
+            i = int(np.clip(np.searchsorted(t, t0), 1, len(t) - 2))
+            d = norm(T[i] + out_[i] * (.07 + .06 * row + .06 * (row == 3)))
+            side = norm(np.cross(T[i], out_[i]))
+            out.append(spike(P[i] + out_[i] * (.016, .022, .018, -.012)[row] - d * L * (.35, .35, .38, .48)[row], d, L, w, .020 + .004 * row, along=side, seed=seed, seg=14, n=12, power=.42))
+            seed -= 1
     return out
 
 

@@ -352,7 +352,6 @@ class Skin:
         c = mix(c, TIP, smoothstep(.55, 1, t))
         c = c * (.72 + .56 * st)[:, None] * (.86 + .22 * f)[:, None]
         c = mix(c, LINE * .75, (1 - smoothstep(.03, .15, f)) * fade * .85)
-        c = mix(c, LINE * .8, smoothstep(.13, .02, t) * .6)
         return H, c, .42 + .2 * st
 
     def spike(self, a, p, paint=False):
@@ -365,7 +364,13 @@ class Skin:
         c = mix(c, PINK, smoothstep(.6, .2, t) * .35)
         c = c * (.90 + .20 * st)[:, None]
         c = mix(c, LINE, smoothstep(.34, .14, t) * .55)
-        return H, c * .92, .40 + .2 * st
+        c = c * .92
+        # Negative seeds are skin scales (the collar around each horn)
+        k = np.abs(s).astype(int) * 7 % len(self.tint)
+        sc = mix(self.tint[k], CREAM * 1.04, smoothstep(.55, .9, t) * .4) * (.80 + .20 * smoothstep(.2, .7, t))[:, None] * (.93 + .14 * st)[:, None]
+        sc = mix(sc, LINE, smoothstep(.88, .985, t) * .7)
+        c = np.where((s < 0)[:, None], sc, c)
+        return H, c, .40 + .2 * st
 
     def ear(self, a, p, paint=False):
         v, close, u = a.T

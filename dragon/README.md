@@ -31,7 +31,7 @@ The scene needs an environment map (`scene.environment`). `index.html` builds on
 
 - The head is about 2 units wide. The dragon faces +Z and its flat base is at y = -2.95.
 - It is a bust: head, neck, shoulders and back, with no legs, wings or tail. The base is meant to sit behind plants or on a plinth.
-- About 250,000 triangles, 3 materials, one 4096 px texture set shared by both halves.
+- About 280,000 triangles, 3 materials, one 4096 px texture set shared by both halves.
 
 ## Run the viewer
 
