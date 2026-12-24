@@ -1,0 +1,425 @@
+"""The dragon's form. Everything is modelled on the +X half and mirrored later.
+
+Units: the head is about two units wide. X is the dragon's left, Y points backwards, Z is up,
+so the dragon looks towards -Y. The body is a signed distance field turned into a mesh;
+horns, spikes and ears are swept shapes set into it.
+"""
+from multiprocessing import Pool
+import numpy as np
+from scipy.interpolate import CubicSpline
+from skimage import measure
+import fast_simplification
+
+GROUND = -2.95
+EYE_R = .385
+EYE = np.array([.488, -.318, .0])
+EYE_YAW = np.radians(21)
+EYE_D = np.array([np.sin(EYE_YAW), -np.cos(EYE_YAW), 0.])   # where the eye looks
+EYE_X = np.array([np.cos(EYE_YAW), np.sin(EYE_YAW), 0.])    # outwards, across the eye
+EYE_Z = np.array([0., 0., 1.])
+BODY, HORN, SPIKE, EAR, LID = range(5)
+
+
+def smoothstep(a, b, x):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def smin(a, b, k):
+    h = np.clip(.5 + .5 * (b - a) / k, 0, 1)
+    return b + (a - b) * h - k * h * (1 - h)
+
+
+def smax(a, b, k):
+    return -smin(-a, -b, k)
+
+
+def norm(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def ell(p, c, r, pitch=0):
+    q = p - np.array(c)
+    if pitch:
+        s, k = np.sin(pitch), np.cos(pitch)
+        q = np.stack([q[:, 0], q[:, 1] * k + q[:, 2] * s, -q[:, 1] * s + q[:, 2] * k], 1)
+    r = np.array(r)
+    a = np.linalg.norm(q / r, axis=1)
+    b = np.linalg.norm(q / r ** 2, axis=1)
+    return a * (a - 1) / np.maximum(b, 1e-6)
+
+
+def cap(p, a, b, ra, rb):
+    a, b = np.array(a, float), np.array(b, float)
+    ab = b - a
+    t = np.clip((p - a) @ ab / (ab @ ab), 0, 1)
+    return np.linalg.norm(p - a - t[:, None] * ab, axis=1) - (ra + (rb - ra) * t)
+
+
+MOUTH = CubicSpline([-1.5, -1.24, -.97, -.70, -.47, -.34], [-.85, -.86, -.885, -.785, -.60, -.46])
+MOUTH_END = -.42
+
+
+def mouth_z(p):
+    return MOUTH(np.clip(p[:, 1], -1.5, -.34))
+
+
+def mouth_fade(p):
+    return smoothstep(MOUTH_END + .03, MOUTH_END - .17, p[:, 1])
+
+
+def eye_local(p):
+    q = (p - EYE) / EYE_R
+    return q @ EYE_X, q[:, 2], q @ EYE_D
+
+
+def eye_opening(p):
+    """Signed distance (world units, roughly) to the almond between the lids; negative is open."""
+    a, b, f = eye_local(p)
+    tilt = np.radians(11)
+    a, b = a * np.cos(tilt) + b * np.sin(tilt), -a * np.sin(tilt) + b * np.cos(tilt)
+    w = .73
+    top = .545 * np.maximum(1 - np.abs(a / w) ** 2.3, 0) ** .80
+    bot = .60 * np.maximum(1 - np.abs(a / w) ** 2.2, 0) ** .82
+    lim = np.where(b > 0, top, bot)
+    r = np.hypot(a / w, b / np.where(b > 0, .545, .60))
+    d = (r - 1) * .62
+    corner = (np.abs(b) - lim) * .5
+    return np.maximum(d, corner) * EYE_R
+
+
+def eye_front(p):
+    return eye_local(p)[2]
+
+
+NOSTRIL = np.array([.232, -1.115, -.515])
+
+
+def sdf(P):
+    p = np.array(P, float)
+    p[:, 0] = np.abs(p[:, 0])
+    # Skull, cheeks and muzzle
+    d = ell(p, (0, .08, .17), (.98, .88, .90))
+    d = smin(d, ell(p, (.44, .02, -.36), (.52, .62, .50)), .22)
+    d = smin(d, cap(p, (0, -.44, .06), (0, -.79, -.42), .22, .30), .24)
+    d = smin(d, ell(p, (0, -.71, -.60), (.47, .56, .345), -.10), .16)
+    d = smin(d, ell(p, (.22, -.52, -.62), (.40, .50, .26)), .16)
+    jaw = ell(p, (0, -.42, -.90), (.435, .655, .22), .10)
+    jaw = smin(jaw, ell(p, (.36, -.12, -.70), (.36, .48, .24), .28), .18)
+    d = smin(d, jaw, .15)
+    # Brow, lids and eye socket
+    d = smin(d, cap(p, (.26, -.70, .36), (.52, -.66, .45), .05, .085), .16)
+    d = smin(d, cap(p, (.52, -.66, .45), (.85, -.30, .36), .085, .07), .14)
+    d = smin(d, np.linalg.norm(p - EYE, axis=1) - (EYE_R + .042), .10)
+    front = eye_front(p)
+    op = np.where(front > 0, eye_opening(p), 1.)
+    d = smax(d, -op, .030)
+    d = np.maximum(d, -(np.linalg.norm(p - EYE, axis=1) - (EYE_R + .006)))
+    # Nose
+    d = smin(d, np.linalg.norm(p - (NOSTRIL + [-.015, .10, .0]), axis=1) - .135, .10)
+    q = p - NOSTRIL
+    c, s = np.cos(.75), np.sin(.75)
+    q = np.stack([q[:, 0] * c + q[:, 2] * s, q[:, 1], -q[:, 0] * s + q[:, 2] * c], 1)
+    d = smax(d, -ell(q, (.01, -.02, 0), (.066, .085, .034)), .035)
+    # Mouth line with soft lips
+    zm, f = p[:, 2] - mouth_z(p), mouth_fade(p)
+    near = smoothstep(.25, .0, np.abs(d))
+    d = d - near * f * (.017 * np.exp(-((zm - .075) / .06) ** 2) + .020 * np.exp(-((zm + .065) / .05) ** 2))
+    d = d + near * f * .017 * np.exp(-(zm / .020) ** 2)
+    corner = np.linalg.norm(p - np.array([.70, -.39, -.52]), axis=1)
+    d = d - .030 * np.exp(-((corner - .06) / .055) ** 2) * smoothstep(-.49, -.37, p[:, 1])
+    # Horn roots
+    d = smin(d, cap(p, (.62, -.05, .58), (.72, .04, .78), .28, .23), .18)
+    d = smin(d, cap(p, (.80, .12, .10), (.98, .22, .17), .20, .10), .12)
+    # Neck and body
+    w = p * [1.12, 1, 1]
+    n = cap(w, (0, .48, -.45), (0, .70, -1.15), .56, .53)
+    n = smin(n, cap(w, (0, .70, -1.15), (0, .70, -1.75), .53, .65), .2)
+    n = smin(n, ell(p, (0, .62, -2.35), (.86, .80, .95)), .3)
+    n = smin(n, ell(p, (0, 1.65, -2.75), (1.02, 1.45, .98), -.16), .35)
+    n = smin(n, ell(p, (.80, .50, -2.44), (.37, .45, .60)), .13)
+    n = smin(n, cap(p, (.88, .46, -2.4), (.92, .34, -3.1), .36, .30), .12)
+    d = smin(d, n, .11)
+    return smax(d, GROUND - p[:, 2], .05)
+
+
+def grad(f, p, e=.004):
+    out = np.empty_like(p, dtype=float)
+    for i in range(3):
+        o = np.zeros(3)
+        o[i] = e
+        out[:, i] = f(p + o) - f(p - o)
+    return norm(out)
+
+
+def chunks(f, p, n=400000):
+    return np.concatenate([f(p[i:i + n]) for i in range(0, len(p), n)])
+
+
+def project(p, steps=4):
+    p = p.copy()
+    mid = p[:, 0] < 1e-4
+    for _ in range(steps):
+        g = grad(sdf, p)
+        p -= g * np.clip(sdf(p), -.03, .03)[:, None]
+        p[mid, 0] = 0
+    return p
+
+
+def _slab(a):
+    x, y, z = a
+    Y, Z = np.meshgrid(y, z, indexing='ij')
+    return sdf(np.stack([np.full(Y.size, x), Y.ravel(), Z.ravel()], 1)).reshape(Y.shape).astype(np.float32)
+
+
+def body(step=.0125, keep=.42):
+    lo, hi = np.array([0, -1.7, GROUND - .06]), np.array([1.5, 3.4, 1.4])
+    n = np.ceil((hi - lo) / step).astype(int) + 1
+    ax = [lo[i] + np.arange(n[i]) * step for i in range(3)]
+    with Pool() as pool:
+        vol = np.stack(pool.map(_slab, [(x, ax[1], ax[2]) for x in ax[0]], chunksize=4))
+    V, F, _, _ = measure.marching_cubes(vol, 0, spacing=(step,) * 3)
+    V = V + lo
+    # Only the outer skin: drop anything that is not connected to it
+    import trimesh
+    m = max(trimesh.Trimesh(V, F, process=False).split(only_watertight=False), key=lambda m: len(m.faces))
+    V, F = np.array(m.vertices), np.array(m.faces)
+    if keep < 1:
+        V, F = fast_simplification.simplify(V.astype(np.float32), F.astype(np.int32), 1 - keep, agg=4)
+        V = V.astype(float)
+    V[V[:, 0] < step * .3, 0] = 0
+    V = project(V)
+    N = grad(sdf, V)
+    N[V[:, 0] == 0, 0] = 0
+    N = norm(N)
+    a, b, c = (V[F[:, i]] for i in range(3))
+    fn = np.cross(b - a, c - a)
+    if (np.einsum('ij,ij->i', fn, N[F[:, 0]]) < 0).mean() > .5:
+        F = F[:, ::-1]
+    return dict(V=V, F=F, N=N, kind=np.full(len(V), BODY), a=np.zeros((len(V), 3)), anchor=V)
+
+
+# ---------------------------------------------------------------- swept parts
+
+def frames(C, up):
+    T = norm(np.gradient(C, axis=0))
+    A = norm(up - T * np.sum(up * T, 1, keepdims=True))
+    return T, A, np.cross(T, A)
+
+
+def sweep(C, ra, rb, up, kind, seg=20, half=False, seed=0, anchor=None, texlen=None):
+    """Tube along C with an elliptic section; attributes are (t along, angle, seed)."""
+    C = np.array(C, float)
+    n = len(C)
+    T, A, B = frames(C, np.array(up, float))
+    if half and B[0, 0] < 0:
+        B = -B
+    th = np.linspace(0, np.pi if half else 2 * np.pi, seg + 1)
+    t = np.linspace(0, 1, n)
+    V = C[:, None] + (ra[:, None] * np.cos(th))[..., None] * A[:, None] + (rb[:, None] * np.sin(th))[..., None] * B[:, None]
+    if half:
+        V[:, [0, -1], 0] = 0
+    du = np.gradient(V, axis=0)
+    dv = np.gradient(V, axis=1)
+    if not half:
+        dv[:, 0] = dv[:, -1] = (V[:, 1] - V[:, -2]) / 2
+    N = np.cross(dv, du)
+    out = V - C[:, None]
+    flip = np.sum(N * out) < 0
+    N = norm(-N if flip else N)
+    N[-1] = T[-1]
+    if half:
+        N[:, [0, -1], 0] = 0
+        N = norm(N)
+    i, j = np.meshgrid(np.arange(n - 1), np.arange(seg), indexing='ij')
+    a = (i * (seg + 1) + j).ravel()
+    q = np.stack([a, a + 1, a + seg + 2, a + seg + 1], 1)
+    if flip:
+        q = q[:, ::-1]
+    F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    att = np.stack([np.repeat(t, seg + 1), np.tile(th, n), np.full(n * (seg + 1), seed)], 1)
+    V = V.reshape(-1, 3)
+    # orientation check
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    if np.sum(fn * N.reshape(-1, 3)[F[:, 0]]) < 0:
+        F = F[:, ::-1]
+    ar = np.linalg.norm(fn, axis=1)
+    F = F[ar > 1e-10]
+    anc = np.tile(C[0] if anchor is None else anchor, (len(V), 1))
+    return dict(V=V, F=F, N=N.reshape(-1, 3), kind=np.full(len(V), kind), a=att, anchor=anc)
+
+
+def spike(p, d, L, ra, rb, bend=(0, 0, 0), along=(0, 1, 0), half=False, seed=0, seg=16, n=14, power=.85):
+    t = np.linspace(0, 1, n) ** .9
+    C = np.array(p) + np.array(d) * L * t[:, None] + np.array(bend) * L * (t ** 2)[:, None]
+    r = np.maximum(1 - t, 0) ** power
+    r = np.maximum(r, .0)
+    r[-1] = 0.004
+    return sweep(C, ra * r, rb * r, along, SPIKE, seg, half, seed)
+
+
+def horn():
+    P = np.array([[.66, -.06, .66], [.79, .12, .94], [.89, .40, 1.13], [.96, .68, 1.30], [1.00, .84, 1.53], [1.00, .88, 1.72]])
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    s /= s[-1]
+    t = np.linspace(0, 1, 110)
+    C = CubicSpline(s, P)(t)
+    r = .285 * (1 - t ** 1.75 * .97) * (1 - .10 * t)
+    r[-1] = .004
+    ring = HORN_RINGS(t)
+    f = ring - np.floor(ring)
+    r = r * (1 + .055 * (f - .5) * smoothstep(1, .8, t) * smoothstep(0, .02, f))
+    return sweep(C, r, r * .94, (0, -.6, .8), HORN, 32)
+
+
+def HORN_RINGS(t):
+    return 10.5 * np.maximum(t, 0) ** .86
+
+
+def ear():
+    """A webbed fin on three rays. Attributes: (distance along, nearest-ray closeness, across)."""
+    base = np.array([[.90, .14, .33], [.93, .17, .20], [.94, .22, .06], [.90, .30, -.10]])
+    tip = np.array([[1.52, .46, .86], [1.62, .44, .28], [1.44, .48, -.20], [1.08, .46, -.36]])
+    arc = np.array([[.02, .0, .10], [.02, .0, .05], [.02, 0, .01], [.02, 0, -.02]])
+    nu, nv = 48, 34
+    u = np.linspace(0, 3, nu + 1)
+    v = np.linspace(0, 1, nv + 1)
+    B = CubicSpline(range(4), base)(u)
+    lin = lambda A: np.stack([np.interp(u, range(4), A[:, i]) for i in range(3)], 1)
+    Tp, Ar = lin(tip), lin(arc)
+    fr = u - np.floor(np.minimum(u, 2.9999))
+    fr[u == 3] = 0
+    web = 4 * fr * (1 - fr)
+    ln = 1 - np.array([.40, .34, .30])[np.minimum(u.astype(int), 2)] * web ** .8
+    s = v[None] * ln[:, None]
+    P = B[:, None] * (1 - s[..., None]) + Tp[:, None] * s[..., None] + (Ar[:, None] * (4 * s * (1 - s))[..., None])
+    sag = web[:, None] * np.sin(np.pi * np.clip(s * .9 + .05, 0, 1)) * .055
+    P[..., 1] += sag
+    ray = np.abs(u - np.round(u))
+    close = np.exp(-(ray / .085) ** 2)
+    th = .008 + close[:, None] * np.array([.098, .036, .032, .028])[np.round(u).astype(int)][:, None] * (1 - .86 * v[None] ** .8)
+    th = th * (1 - .75 * smoothstep(.9, 1, v))[None]
+    th[[0, -1]] *= .9
+    N = norm(np.cross(np.gradient(P, axis=0), np.gradient(P, axis=1)))
+    if N[..., 1].mean() > 0:
+        N = -N              # N points to the front
+    parts = []
+    m = nv + 1
+    i, j = np.meshgrid(np.arange(nu), np.arange(nv), indexing='ij')
+    a = (i * m + j).ravel()
+    q = np.stack([a, a + 1, a + m + 1, a + m], 1)
+    F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    att = np.stack([np.repeat(ln[:, None], m, 1) * v[None], np.repeat(close[:, None], m, 1), np.repeat(u[:, None], m, 1)], -1).reshape(-1, 3)
+    k = len(att)
+    Vf, Vb = (P + N * th[..., None]), (P - N * th[..., None])
+    # rounded outer rim along the top ray
+    V = np.concatenate([Vf.reshape(-1, 3), Vb.reshape(-1, 3)])
+    att = np.concatenate([att, att + [0, 0, 10]])
+    F = np.concatenate([F, F[:, ::-1] + k])
+    rim = [i * m + nv for i in range(nu + 1)]
+    top = [j for j in range(m)]
+    bot = [nu * m + j for j in range(m)]
+    E = []
+    for L in (top, rim, bot):
+        for x, y in zip(L, L[1:]):
+            E += [[x, y, y + k], [x, y + k, x + k]]
+    F = np.concatenate([F, E])
+    import trimesh
+    tm = trimesh.Trimesh(V, F, process=False)
+    tm.fix_normals()
+    F = np.array(tm.faces)
+    N = np.array(tm.vertex_normals)
+    if np.sum(N[:k] * -np.array([0, 1, 0])) < 0:
+        F, N = F[:, ::-1], -N
+    return dict(V=V, F=F, N=N, kind=np.full(len(V), EAR), a=att, anchor=np.tile(base[1], (len(V), 1)))
+
+
+def lid():
+    """Eyelid cap, closed position. It spins about EYE_X to open."""
+    n, seg = 16, 40
+    ph = np.radians(np.linspace(0, 74, n + 1))
+    th = np.linspace(0, 2 * np.pi, seg + 1)
+    R = EYE_R + .021
+    d = np.cos(ph)[:, None, None] * EYE_D + np.sin(ph)[:, None, None] * (np.cos(th)[None, :, None] * EYE_X + np.sin(th)[None, :, None] * EYE_Z)
+    V = (EYE + d * R).reshape(-1, 3)
+    i, j = np.meshgrid(np.arange(n), np.arange(seg), indexing='ij')
+    a = (i * (seg + 1) + j).ravel()
+    q = np.stack([a, a + 1, a + seg + 2, a + seg + 1], 1)
+    F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    N = d.reshape(-1, 3)
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    F = F[np.linalg.norm(fn, axis=1) > 1e-10]
+    if np.sum(fn * N[q[:, 0].repeat(1).tolist() * 2]) < 0:
+        F = F[:, ::-1]
+    att = np.stack([np.repeat(ph, seg + 1), np.tile(th, n + 1), np.zeros(len(V))], 1)
+    return dict(V=V, F=F, N=N, kind=np.full(len(V), LID), a=att, anchor=V)
+
+
+def hit(o, d, far=3.):
+    """Outermost skin point on the ray from o (inside) along d."""
+    o, d = np.array(o, float), norm(np.array(d, float))
+    s = np.linspace(0, far, 1500)
+    f = sdf(o + d * s[:, None])
+    k = np.where(f < 0)[0][-1]
+    p = project((o + d * s[k])[None])[0]
+    return p, grad(sdf, p[None])[0]
+
+
+def spikes():
+    out = []
+    seed = [0]
+
+    def put(o, d, L, ra, rb, lean, sink=.05, half=False, along=None, bend=(0, 0, 0), power=.85):
+        p, n = hit(o, d)
+        if half:
+            p[0] = 0
+            n[0] = 0
+        dr = norm(n + np.array(lean, float))
+        al = np.array(along if along is not None else (0, 1, 0), float)
+        seed[0] += 1
+        out.append(spike(p - dr * sink, dr, L + sink, ra, rb, bend, al, half, seed[0], power=power))
+    c = (0, .08, .17)
+    # Crest from the nose bridge over the skull
+    for ang, L, ra, rb in [(14, .17, .075, .055), (33, .27, .115, .075), (56, .36, .165, .085), (82, .37, .20, .085),
+                           (108, .31, .18, .075), (132, .27, .16, .065)]:
+        a = np.radians(ang)
+        put(c, (0, -np.cos(a), np.sin(a)), L, ra, rb, (0, .55, .35 if ang < 60 else .15), half=True, bend=(0, .34, .06), along=(0, 1, -.2))
+    # Fins down the back of the neck and the back
+    for o, d, L, ra in [((0, .3, -.22), (0, 1, .0), .58, .22), ((0, .5, -.58), (0, 1, .0), .72, .24), ((0, .6, -.98), (0, 1, .0), .70, .24),
+                        ((0, .6, -1.36), (0, 1, .05), .62, .23), ((0, .6, -1.72), (0, 1, .25), .40, .185), ((0, .9, -2.1), (0, .8, .7), .36, .17),
+                        ((0, 1.25, -2.4), (0, .45, .9), .32, .16), ((0, 1.6, -2.6), (0, .35, 1), .29, .15), ((0, 1.95, -2.7), (0, .45, 1), .25, .135),
+                        ((0, 2.2, -2.7), (0, .8, 1), .20, .11)]:
+        put(o, d, L, ra, .05, (0, .35, -.05) if o[2] < -1.8 else (0, .1, .05), half=True, along=(0, .3, 1), bend=(0, .12, -.42), power=.75)
+    # Brow
+    brow = [(-.56, .84, .10), (-.30, .96, .13), (.0, 1.02, .15), (.32, 1.01, .145), (.60, .93, .125), (.83, .80, .10), (.99, .64, .08)]
+    for k, (a, b, L) in enumerate(brow):
+        d = EYE_D * .75 + EYE_X * a + EYE_Z * b * .92
+        put(EYE, d, L * 1.05, .088 * (L / .12) ** .7, .055 * (L / .12) ** .6, (.45 * a + .1, .12, .75), sink=.03, along=EYE_X)
+    # Cheek frill
+    for o, d, L, r in [((.4, .1, -.10), (1, .32, -.02), .27, .095), ((.4, .1, -.30), (1, .30, -.05), .33, .115),
+                       ((.4, .05, -.50), (1, .25, -.08), .27, .10), ((.35, .0, -.68), (1, .12, -.10), .20, .08)]:
+        put(o, d, L, r, r * .72, (.35, .55, .02), along=(0, .2, 1), bend=(0, .12, .10))
+    # Two small ones behind the ear
+    put((.3, .4, .45), (1, .75, .1), .20, .08, .055, (0, .7, .3), along=(0, 1, 0))
+    return out
+
+
+def eyeball(n=28, seg=48):
+    """Sphere about the origin, looking along -Y; planar polar UVs centred on the pupil."""
+    ph = np.pi * np.linspace(0, 1, n + 1) ** 1.25
+    th = np.linspace(0, 2 * np.pi, seg + 1)
+    d = np.stack([np.sin(ph)[:, None] * np.cos(th), -np.cos(ph)[:, None] * np.ones(seg + 1), np.sin(ph)[:, None] * np.sin(th)], -1)
+    r = EYE_R * (1 + .035 * smoothstep(.62, .25, ph))[:, None, None]
+    V = d * r
+    k = np.minimum(ph / 1.25, 1)[:, None] * .5
+    uv = np.stack([.5 + k * np.cos(th), .5 - k * np.sin(th)], -1)
+    i, j = np.meshgrid(np.arange(n), np.arange(seg), indexing='ij')
+    a = (i * (seg + 1) + j).ravel()
+    q = np.stack([a, a + 1, a + seg + 2, a + seg + 1], 1)
+    F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    V, N = V.reshape(-1, 3), d.reshape(-1, 3)
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    ok = np.linalg.norm(fn, axis=1) > 1e-10
+    if np.sum(fn * N[F[:, 0]]) < 0:
+        F = F[:, ::-1]
+    return V, F[ok], N, uv.reshape(-1, 2)

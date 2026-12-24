@@ -1,0 +1,9 @@
+numpy
+scipy
+scikit-image
+numba
+xatlas
+trimesh
+embreex
+fast-simplification
+pillow
